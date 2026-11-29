@@ -78,8 +78,7 @@ export function GoogleConnection({person,connection,notify,purpose=null,onConnec
   async function connect(){
     const ready=status=>status?.connected&&(!backup||status.capabilities?.backupDrive===true)&&(!calendar||status.capabilities?.calendar===true);
     // Open synchronously so browser popup protection preserves the existing session.
-    const popupName='immi-google-'+person+'-'+mailbox;
-    const windowRef=window.open('about:blank',popupName,'popup,width=560,height=740');
+    const windowRef=window.open('about:blank','_blank','popup,width=560,height=740');
     if(!windowRef){notify('اجازهٔ بازکردن پنجرهٔ اتصال را در مرورگر فعال کنید.');return;}
     popup.current=windowRef;setBusy(true);setConnectError('');stopListening();const requestEpoch=epoch.current,wasConnected=state.connected;let authorizationConfirmed=false;
     try{
@@ -96,10 +95,13 @@ export function GoogleConnection({person,connection,notify,purpose=null,onConnec
           else if(event.data.ok===false){clearInterval(timer.current);stopListening();setBusy(false);const code=typeof event.data.code==='string'&&/^[a-z_]{1,80}$/.test(event.data.code)?event.data.code:'callback_failed';setConnectError('Google اتصال را کامل نکرد. کد بررسی: '+code);}
         };
         messageListener.current=listener;window.addEventListener('message',listener);
-        // POST, never a transferable GET link: canonical host verifies the actual
-        // allowed browser Origin, consumes the one-use ticket and sets its cookie.
-        const form=document.createElement('form');form.method='POST';form.action=launch.href;form.target=popupName;form.style.display='none';
-        const ticket=document.createElement('input');ticket.type='hidden';ticket.name='ticket';ticket.value=result.launchTicket;form.append(ticket);document.body.append(form);
+        // Chromium sends Origin: null on form navigation under no-referrer.
+        // Override referrer policy only in this fresh, same-origin blank popup.
+        // The POST still carries the exact allowed Origin and one-use ticket.
+        const launchDocument=windowRef.document;
+        const policy=launchDocument.createElement('meta');policy.name='referrer';policy.content='strict-origin';launchDocument.head.append(policy);
+        const form=launchDocument.createElement('form');form.method='POST';form.action=launch.href;form.style.display='none';
+        const ticket=launchDocument.createElement('input');ticket.type='hidden';ticket.name='ticket';ticket.value=result.launchTicket;form.append(ticket);launchDocument.body.append(form);
         try{form.submit();}finally{form.remove();}
       }else{
         if(new URL(target.searchParams.get('redirect_uri')).origin!==location.origin)throw Error('برای اتصال در این دامنه، مسیر امن OAuth باید در سرور آماده شود.');

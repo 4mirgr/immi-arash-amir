@@ -94,6 +94,9 @@ function Harness(){const [version,setVersion]=useState(0),[compact,setCompact]=u
         elif path.startswith('/api/gp-workflow/opportunities/'):
             data = {'opportunityId': OPP, 'stage': 'clinic_identified', 'stages': []}
         elif path.endswith('/package'):
+            if mode == 'package_error':
+                request.fulfill(status=500, json={'error': 'Request failed'})
+                return
             data = package(payload.get('cvVersionId', query.get('cvVersionId', [CV])[0]))
         elif path == '/api/gp-writing/templates':
             data = {'items': [{'id': STYLE, 'name': 'My clinical style', 'revision': 1, 'style': {'focus': 'teamwork', 'tone': 'warm_professional'}}]}
@@ -171,6 +174,43 @@ function Harness(){const [version,setVersion]=useState(0),[compact,setCompact]=u
         # A suggested letter is editable before review, but dirty text cannot
         # silently continue or authorize transport using an older letter.
         expect(page.locator('.gp-letter-editor')).to_be_visible()
+        # A preparation failure is separate from OAuth. A failed refresh keeps
+        # the loaded letter, selected CV and review choices, but never sends.
+        confirm()
+        mode = 'package_error'
+        page.locator('.gp-compact-maintenance').evaluate("node => {for(let p=node.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;}")
+        page.get_by_role('button', name='تازه‌سازی نامه', exact=True).click()
+        expect(page.get_by_role('alert')).to_contain_text('gp_preparation_http_500')
+        expect(page.locator('.gp-compact-letter .application-cover-preview pre')).to_contain_text(P2)
+        expect(page.get_by_role('checkbox', name='متنِ مربوط به کلینیک و سابقهٔ همین رزومه را بررسی کردم.', exact=True)).to_be_checked()
+        assert page.evaluate('window.__draft.cvVersionId') == CV
+        assert not writes
+        page.evaluate('window.__language("en")')
+        page.get_by_role('button', name='Retry preparation', exact=True).click()
+        expect(page.get_by_role('alert')).to_contain_text('Application preparation is temporarily unavailable.')
+        expect(page.get_by_role('alert')).not_to_contain_text('Google')
+        mode = 'success'
+        page.get_by_role('button', name='Retry preparation', exact=True).click()
+        expect(page.get_by_role('alert')).to_have_count(0)
+        page.evaluate('window.__language("fa")')
+        expect(page.get_by_role('checkbox', name='متنِ مربوط به کلینیک و سابقهٔ همین رزومه را بررسی کردم.', exact=True)).not_to_be_checked()
+        confirm()
+        mode = 'package_error'
+        page.locator('.gp-compact-continue > button').click()
+        expect(page.get_by_role('alert')).to_contain_text('gp_preparation_http_500')
+        expect(page.locator('.gp-compact-continue > button')).to_be_disabled()
+        expect(page.locator('.send-action-dock-letter > button')).to_be_disabled()
+        expect(page.get_by_role('checkbox', name='متنِ مربوط به کلینیک و سابقهٔ همین رزومه را بررسی کردم.', exact=True)).to_be_checked()
+        before_retry = len(writes)
+        mode = 'success'
+        page.get_by_role('button', name='دوباره آماده‌سازی کن', exact=True).click()
+        expect(page.get_by_role('alert')).to_have_count(0)
+        assert len(writes) == before_retry + 1 and writes[-1][0].endswith('/package')
+        assert writes[-1][1]['clinicQuote'] == CQ and writes[-1][1]['cvQuote'] == VQ
+        assert writes[-1][1]['confirmCvQuote'] is True and writes[-1][1]['cvVersionId'] == CV
+        assert not [p for p, _ in writes if '/mail/' in p]
+        reset()
+        writes.clear()
         assert not [p for p, _ in writes if p.endswith('/manual-edit')]
         open_editor()
         expect(page.get_by_label('ویرایش بند دوم نامه', exact=True)).to_have_value(P2)

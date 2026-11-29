@@ -34,10 +34,18 @@ build = {"stdin": {"contents": harness, "resolveDir": str(repo), "sourcefile": "
 subprocess.run(["node", "--input-type=module", "-e", 'import {build} from "esbuild";await build(' + json.dumps(build) + ');'], cwd=repo, check=True)
 (root / "index.html").write_text('<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="app.css"><div id="root"></div><script type="module" src="app.js"></script>')
 shutil.copytree(repo / "public/fonts", root / "fonts")
-server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(root)))
+class AppPage(SimpleHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), partial(AppPage, directory=str(root)))
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
-posts, errors, deferred = [], [], []
+app_origin = "http://127.0.0.1:" + str(server.server_port)
+launch_url = 'https://callback.example.invalid/api/google/launch'
+posts, errors, deferred, launches = [], [], [], []
 scenario = "normal"
 
 
@@ -82,13 +90,21 @@ def route(request):
     request.fulfill(json=data)
 
 
+def capture_launch(route):
+    request = route.request
+    headers = request.all_headers()
+    launches.append((request.method, headers.get('origin'), headers.get('referer'), parse_qs(request.post_data or '')))
+    route.fulfill(status=200, content_type='text/html', body='<!doctype html><title>Synthetic authorization</title>')
+
+
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), args=["--no-sandbox"])
     page = browser.new_page(viewport={"width": 390, "height": 780})
     page.set_default_timeout(6000)
     page.route("**/api/**", route)
+    page.context.route(launch_url, capture_launch)
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.goto("http://127.0.0.1:" + str(server.server_port))
+    page.goto(app_origin + "/?private-entry=synthetic")
     primary, secondary, tg = page.locator("[data-primary]"), page.locator("[data-secondary]"), page.locator("[data-telegram]")
     expect(primary.get_by_text("مجوز ذخیره شده؛ هنوز بررسی نشده", exact=True).first).to_be_visible()
     expect(tg.get_by_text("چت ثبت شده؛ هنوز بررسی نشده", exact=True)).to_be_visible()
@@ -123,10 +139,12 @@ with sync_playwright() as playwright:
     scenario = "partial_permission"
     primary.get_by_role("button", name="بررسی واقعی اتصال", exact=True).click()
     page.clock.install()
-    page.evaluate("const originalOpen=window.open;window.open=function(...args){return window.__oauthPopup=originalOpen.apply(window,args)};HTMLFormElement.prototype.submit=function(){}")
-    with page.expect_popup() as opened:
+    page.evaluate("const originalOpen=window.open;window.open=function(...args){return window.__oauthPopup=originalOpen.apply(window,args)}")
+    with page.context.expect_event('response', predicate=lambda response: response.url == launch_url) as launch_response, page.expect_popup() as opened:
         primary.get_by_role("button", name="تأیید دوبارهٔ مجوزهای Google", exact=True).click()
     consent_popup = opened.value
+    assert launch_response.value.status == 200
+    assert launches == [('POST', app_origin, None, {'ticket': ['a' * 43 + '.' + 'b' * 43]})], launches
     expect(primary.get_by_role("button", name="تأیید دوبارهٔ مجوزهای Google", exact=True)).to_be_disabled()
     page.clock.run_for(3000)
     assert not consent_popup.is_closed(), "Old saved permission prematurely closed the fresh consent popup"

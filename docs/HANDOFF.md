@@ -1,6 +1,10 @@
 # Start here: project handoff
 
-Updated 2026-11-27 UTC. This recovery guide records project rules, architecture, public research and release evidence. Retrieve private state through each owner's authorized storage.
+Updated 2026-11-29 UTC. This recovery guide records project rules, architecture, public research and release evidence. Retrieve private state through each owner's authorized storage.
+
+The Google consent popup submits the one-use launch ticket from a fresh blank document with `strict-origin` set only inside the popup. Chromium sends `Origin: null` for a form navigation under `no-referrer`. The popup keeps the actual app Origin on the POST and leaves the rest of the site's referrer policy in place. The launch endpoint continues to require the exact configured origin, the one-use ticket and the browser-bound callback. For a stored `reconnect_required` status, the owner needs to renew the affected Google grant and check Gmail send permission in the same mailbox slot.
+
+GP letter preparation reports temporary network, timeout or server errors with a bounded support code. The retry restores the failed preparation stage, preserves the selected CV and previously loaded evidence, and keeps send unavailable until current preparation succeeds. Preparation does not use a Gmail grant and never retries a send.
 
 The [November 27 audit](AUDIT-2026-11-27.fa.md) covers LinkedIn and local GP discovery, job-fit barriers and public reader repairs. The public search tools work separately from the scheduled Gmail alert lane. Public opportunity suggestions use employment fit and keep a published prior-PESCI or onshore prerequisite attached to the individual role.
 
