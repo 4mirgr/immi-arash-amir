@@ -14,6 +14,10 @@ import {isMailGPJobAnchor,buildMailPublicJobLead,hasExplicitForeignGPJobLocation
 
 const DAY=86400000,MAX_AGE=14*DAY,GENERAL_WAIT=5*DAY,MAX_INPUTS=8,MAX_CANDIDATES=3;
 const LAST_RESEARCH="(SELECT r.last_read_at FROM private_mail_opportunity_research r WHERE r.opportunity_id=o.id AND r.owner_id=o.owner_id AND r.google_sub=o.google_sub)";
+const DRAFT_RECIPIENTS="json_each(json_extract(o.draft_json,'$.recipients'))";
+const PRIOR_CONTACT_MATCH="q.owner_id IN (o.root_owner_id,o.root_owner_id||':secondary') AND q.profile_id='arash' AND q.status IN ('queued','sending','sent','delivery_unknown') AND json_extract(q.mail_opportunity_context,'$.id')=o.id";
+const ALL_RECIPIENTS_CONTACTED=`EXISTS(SELECT 1 FROM ${DRAFT_RECIPIENTS} d) AND NOT EXISTS(SELECT 1 FROM ${DRAFT_RECIPIENTS} d WHERE NOT EXISTS(SELECT 1 FROM google_send_queue q WHERE ${PRIOR_CONTACT_MATCH} AND q.recipient=d.value))`;
+const PRIOR_CONTACT=`CASE WHEN ${ALL_RECIPIENTS_CONTACTED} THEN (SELECT json_object('status',CASE WHEN q.status='sent' AND q.gmail_message_id IS NULL THEN 'delivery_unknown' ELSE q.status END,'recordedAt',coalesce(q.attempted_at,q.created_at)) FROM google_send_queue q WHERE ${PRIOR_CONTACT_MATCH} AND q.recipient IN (SELECT value FROM ${DRAFT_RECIPIENTS}) ORDER BY CASE q.status WHEN 'delivery_unknown' THEN 0 WHEN 'sending' THEN 1 WHEN 'queued' THEN 2 ELSE 3 END,coalesce(q.attempted_at,q.created_at) DESC LIMIT 1) END`;
 const ID=/^mop_[a-f0-9]{32}$/;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GAP_ID='__history_gap__';
@@ -26,7 +30,12 @@ const INSTRUCTION=/ignore.{0,50}instructions?|system prompt|api[ _-]?key|passwor
 const NO_REPLY=/^(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon|postmaster|alerts?|notifications?|updates?|newsletters?|bounce)[+@._-]/i;
 const CONSUMER=/^(?:gmail\.com|googlemail\.com|outlook\.com|hotmail\.com|yahoo\.[a-z.]+|icloud\.com)$/i;
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
-const fail=(code,status=400)=>{throw Object.assign(Error(code),{code,status});};
+export class MailOpportunityError extends Error{constructor(status,code){super(code);this.code=code;this.status=status;}}
+const fail=(code,status=400)=>{throw new MailOpportunityError(status,code);};
+const automaticAcknowledgement=subject=>/^(?:(?:re|fw|fwd)\s*:\s*)*(?:automatic reply|auto[- ]?reply|out of (?:the )?office|automatic response)(?:\s*[:–—-]|\s*$)/i.test(String(subject||'').trim());
+const applicationReply=subject=>/^(?:re\s*:\s*)+(?:gp|general practitioner)\s+(?:application|enquiry|inquiry)\b/i.test(String(subject||'').trim());
+const correspondenceReason=subject=>automaticAcknowledgement(subject)?'mail_opportunity_automatic_reply':applicationReply(subject)?'mail_opportunity_correspondence_reply':null;
+export const MAIL_OPPORTUNITY_NEW_SOURCE_SQL="lower(ltrim(o.title)) NOT GLOB 'automatic reply*' AND lower(ltrim(o.title)) NOT GLOB 'automatic response*' AND lower(ltrim(o.title)) NOT GLOB 'auto[- ]reply*' AND lower(ltrim(o.title)) NOT GLOB 'autoreply*' AND lower(ltrim(o.title)) NOT GLOB 'out of *office*' AND lower(ltrim(o.title)) NOT GLOB 're:*gp application*' AND lower(ltrim(o.title)) NOT GLOB 're:*general practitioner application*' AND lower(ltrim(o.title)) NOT GLOB 're:*gp enquiry*' AND lower(ltrim(o.title)) NOT GLOB 're:*gp inquiry*'";
 const text=(value,max=32768)=>typeof value==='string'?value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g,'').trim().slice(0,max):'';
 const parse=(value,fallback={})=>{try{return JSON.parse(value||'{}');}catch{return fallback;}};
 function privateStorageStage(sql){
@@ -96,7 +105,7 @@ function fitSignals(value){
  return {priority:level1==='supported'&&sponsorship!=='restricted'&&registration!=='restricted'?'high':'review',why:['medical_gp_role','australian_context',...(level1==='supported'?['level1_wording']:[]),...(sponsorship==='supported'?['visa_sponsorship_wording']:[])],level1,sponsorship,pesci,registration,assessment:'mail_text_signals_not_acceptance_probability',acceptanceProbability:null};
 }
 export function isMailOpportunityMessage(message){
- if(!visible(message))return false;const value=[message.subject,content(message)].join('\n');
+ if(!visible(message)||correspondenceReason(message.subject))return false;const value=[message.subject,content(message)].join('\n');
  const from=extractEmails(message.from||'')[0]||'',australia=AU.test(value)||/\.com\.au$|\.org\.au$|\.net\.au$/i.test(from.split('@')[1]||'');
  return GP.test(value)&&CAREER.test(value)&&australia&&!/\b(?:application (?:was |has been )?(?:rejected|unsuccessful)|not recruiting|no vacancies|do not contact|delivery fail|undeliverable)\b/i.test(value);
 }
@@ -216,8 +225,9 @@ function mailOpportunityRestricted(data,now){
 }
 function generalWaitElapsed(row,now){return row.created_at>0&&now-row.created_at>=GENERAL_WAIT&&row.last_research_at>0;}
 function view(row,now=Date.now()){
- const data=parse(row.data_json),evidence=assessMailOutreachEvidence(data,{now});let draft=row.draft_json?parse(row.draft_json):{status:'not_prepared',missing:['own_profile_context_required']};
- const open=['suggested','reviewed'].includes(row.status)&&row.received_at<=now+60000&&!mailOpportunityRestricted(data,now)&&!data.historyGap&&!data.sourceIncomplete;
+ const data=parse(row.data_json),evidence=assessMailOutreachEvidence(data,{now}),priorContact=row.prior_contact?parse(row.prior_contact):null;let draft=row.draft_json?parse(row.draft_json):{status:'not_prepared',missing:['own_profile_context_required']};
+ const replyReason=correspondenceReason(row.title);
+ const open=['suggested','reviewed'].includes(row.status)&&row.received_at<=now+60000&&!mailOpportunityRestricted(data,now)&&!data.historyGap&&!data.sourceIncomplete&&!replyReason&&!priorContact;
  const elapsed=generalWaitElapsed(row,now),general=elapsed&&open?assessGeneralMailOutreachEvidence(data,{now}):null;
  const isGeneral=draft.outreachMode==='general_enquiry',proof=isGeneral?general:evidence;
  const draftUsable=open&&proof?.verified&&draft.outreachMode===proof.outreachMode&&draft.readyForReview===true&&draft.status==='ready_for_review'&&Boolean(draft.body?.trim()&&draft.emailBody?.trim())&&UUID.test(draft.cvVersionId||'')&&(draft.outreachMode!=='job_application'||now-row.received_at<=MAX_AGE&&data.notificationEligible!==false);
@@ -227,7 +237,7 @@ function view(row,now=Date.now()){
  const sourceMap=new Map();for(const page of (Array.isArray(data.research?.sourcePages)?data.research.sourcePages:[]).slice(0,8)){const url=mailLeadPublicURL(page.sourceURL||page.url,{social:true})||safeURL(page.sourceURL||page.url);if(url)sourceMap.set(url,{url,status:page.status,readAt:page.readAt,kind:page.kind});}
  for(const page of (Array.isArray(data.research?.socialSources)?data.research.socialSources:[]).slice(0,6)){const url=mailLeadPublicURL(page.sourceURL||page.url,{social:true});if(url&&!sourceMap.has(url))sourceMap.set(url,{url,status:page.status||'discovered_not_read',readAt:page.readAt||null,kind:'public_social'});}
  const research={status:data.sourceUnavailable?'source_unavailable':data.researchStatus||'queued',verified:evidence.verified,reason:evidence.reason,checkedAt:data.researchReadAt||null,officialSourceUrl:evidence.officialSourceURL,searchStatus:data.research?.discovery?.searchStatus||null,sources:[...sourceMap.values()].slice(0,12),gaps:[...new Set([...(Array.isArray(data.sourceRestrictions)?data.sourceRestrictions.map(item=>item.code).filter(code=>typeof code==='string'):[]),...(Array.isArray(data.research?.gaps)?data.research.gaps:[])])].slice(0,12)};
- return {id:row.id,bucket,canPrepare:bucket==='ready'||bucket==='general'&&general?.verified===true,generalReason:general?.reason||null,outreachMode:bucket==='general'?'general_enquiry':evidence.outreachMode,title:row.title,clinicName:row.clinic_name,sourceUrl:row.source_url,sourceKind:data.sourceKind||'job_notice',status:row.status,mailbox:row.owner_id.endsWith(':secondary')?'secondary':'primary',receivedAt:row.received_at,updatedAt:row.updated_at,unread:!row.read_at,fit:parse(row.fit_json),draft,overlap:data.overlap||{status:'not_checked'},research,provenance:data.provenance||{gmailId:row.gmail_id,threadId:row.thread_id,sourceUrl:row.source_url},notificationEligible:bucket==='ready'&&Boolean(row.notification_eligible),private:true};
+ return {id:row.id,bucket,canPrepare:bucket==='ready'||bucket==='general'&&general?.verified===true,generalReason:general?.reason||null,reviewReason:replyReason,priorContact,outreachMode:bucket==='general'?'general_enquiry':evidence.outreachMode,title:row.title,clinicName:row.clinic_name,sourceUrl:row.source_url,sourceKind:data.sourceKind||'job_notice',status:row.status,mailbox:row.owner_id.endsWith(':secondary')?'secondary':'primary',receivedAt:row.received_at,updatedAt:row.updated_at,unread:!row.read_at,fit:parse(row.fit_json),draft,overlap:data.overlap||{status:'not_checked'},research,provenance:data.provenance||{gmailId:row.gmail_id,threadId:row.thread_id,sourceUrl:row.source_url},notificationEligible:bucket==='ready'&&Boolean(row.notification_eligible),private:true};
 }
 export async function processMailOpportunityInputs(env,context,identity,options={}){
  const {owner,root}=scope(context);if(!env.GOOGLE_DB)fail('google_storage_required',503);if(!GMAIL.test(identity?.subject||''))fail('google_identity_required',403);
@@ -296,6 +306,7 @@ async function writingContext(context,cvVersionId){
 export async function prepareOwnedMailOpportunity(env,context,id,input={},options={}){
  if(!ID.test(id||''))fail('invalid_mail_opportunity_id');if(input.cvVersionId!==undefined&&!UUID.test(input.cvVersionId))fail('invalid_cv_version');
  const {owner,root,account}=await ownedAccount(env,context),row=await first(env.GOOGLE_DB,'SELECT * FROM private_mail_opportunities WHERE id=? AND owner_id=? AND google_sub=?',id,owner,account.google_sub);if(!row)fail('mail_opportunity_not_found',404);if(['source_removed','dismissed'].includes(row.status))fail('mail_opportunity_unavailable',409);
+ const replyReason=correspondenceReason(row.title);if(replyReason)fail(replyReason,409);
  const now=Math.max(options.now||Date.now(),Number(row.updated_at)+1);if(row.received_at>now+60000)fail('mail_opportunity_requires_refresh',409);
  const data=parse(row.data_json);
  if(now-row.created_at>=GENERAL_WAIT&&row.created_at>0){const research=await first(env.GOOGLE_DB,'SELECT last_read_at FROM private_mail_opportunity_research WHERE opportunity_id=? AND owner_id=? AND google_sub=?',id,owner,account.google_sub);row.last_research_at=research?.last_read_at;}
@@ -313,6 +324,7 @@ export async function getOwnedMailOpportunityContext(env,userId,selection,fetche
  if(!env.GOOGLE_DB)fail('google_storage_required',503);if(!ID.test(selection?.id||'')||Object.keys(selection).some(k=>!['id','recipient','editedDraftId'].includes(k))||selection.editedDraftId!==undefined&&selection.editedDraftId!==null&&!/^moedit_[a-f0-9]{32}$/.test(selection.editedDraftId))fail('invalid_mail_opportunity_context');
  const access=await accessProvider(env,userId,fetcher);if(!access.subject||!access.scopes?.some(s=>['https://www.googleapis.com/auth/gmail.readonly','https://www.googleapis.com/auth/gmail.modify','https://mail.google.com/'].includes(s)))fail('gmail_read_scope_required',403);
  const row=await first(env.GOOGLE_DB,"SELECT * FROM private_mail_opportunities WHERE id=? AND owner_id=? AND google_sub=? AND status IN ('suggested','reviewed')",selection.id,userId,access.subject);if(!row)fail('mail_opportunity_not_found',404);
+ const replyReason=correspondenceReason(row.title);if(replyReason)fail(replyReason,409);
  const now=Date.now(),data=parse(row.data_json),draft=parse(row.draft_json),general=draft.outreachMode==='general_enquiry';
  if(data.closesAt&&Date.parse(data.closesAt)<=now)fail('mail_opportunity_closed',409);
  if(mailOpportunityRestricted(data,now))fail('mail_opportunity_source_restricted',409);
@@ -326,6 +338,7 @@ export async function getOwnedMailOpportunityContext(env,userId,selection,fetche
  if((draft.outreachMode==='job_application'&&now-row.received_at>MAX_AGE)||row.received_at>now+60000)fail('mail_opportunity_requires_refresh',409);
  const recovery={env,owner:userId,access,accessProvider,refreshed:false};let message;try{message=normalizeMessage(await readGoogleMailJson(fetcher,access.accessToken,'messages/'+encodeURIComponent(row.gmail_id)+'?format=full',recovery));}catch(error){if(error.code==='gmail_not_found')fail('mail_opportunity_source_removed',409);throw error;}if(recovery.access.email?.toLowerCase()!==access.email?.toLowerCase())fail('connection_changed',409);
  if(message.bodyTruncated||message.linksTruncated)fail('mail_opportunity_source_incomplete',409);
+ const currentReply=correspondenceReason(message.subject);if(currentReply)fail(currentReply,409);
  if(message.id!==row.gmail_id||!visible(message)||await fingerprint(message)!==data.messageFingerprint)fail('mail_opportunity_source_changed',409);
  if(/^source_published_/.test(data.contactBasis?.kind||'')){
   const at=typeof data.contactBasis.readAt==='number'?data.contactBasis.readAt:Date.parse(data.contactBasis.readAt||'');
@@ -345,10 +358,11 @@ export async function handleMailOpportunitiesRequest(request,env,context){
   const id=match[1],action=match[2];
   if(request.method==='GET'&&!id){
    const limit=Number(url.searchParams.get('limit')||25),offset=Number(url.searchParams.get('offset')||0),sort=url.searchParams.get('sort')||'ready',bucket=url.searchParams.get('bucket')||'ready';
-   if(!Number.isInteger(limit)||limit<1||limit>50||!Number.isInteger(offset)||offset<0||offset>10000)fail('invalid_pagination');if(!['relevant','ready','newest'].includes(sort))fail('invalid_sort');if(!['ready','general'].includes(bucket))fail('invalid_mail_opportunity_bucket');
-   const now=Date.now(),active=`status IN ('suggested','reviewed') AND received_at<=${now+60000} AND coalesce(julianday(json_extract(data_json,'$.closesAt'))>julianday('now'),1)=1
+   if(!Number.isInteger(limit)||limit<1||limit>50||!Number.isInteger(offset)||offset<0||offset>10000)fail('invalid_pagination');if(!['relevant','ready','newest'].includes(sort))fail('invalid_sort');if(!['ready','general','research'].includes(bucket))fail('invalid_mail_opportunity_bucket');
+   const now=Date.now(),active=`received_at<=${now+60000} AND coalesce(julianday(json_extract(data_json,'$.closesAt'))>julianday('now'),1)=1
     AND coalesce(json_extract(data_json,'$.sourceReviewRequired'),0)=0 AND coalesce(json_extract(data_json,'$.publicationClosed'),0)=0 AND coalesce(json_array_length(json_extract(data_json,'$.sourceRestrictions')),0)=0
-    AND coalesce(json_extract(data_json,'$.sourceIncomplete'),0)=0 AND coalesce(json_extract(data_json,'$.historyGap'),0)=0 AND coalesce(json_extract(data_json,'$.fit.level1'),'')!='restricted' AND coalesce(json_extract(data_json,'$.fit.sponsorship'),'')!='restricted' AND coalesce(json_extract(data_json,'$.fit.registration'),'')!='restricted'`;
+    AND coalesce(json_extract(data_json,'$.sourceIncomplete'),0)=0 AND coalesce(json_extract(data_json,'$.historyGap'),0)=0 AND coalesce(json_extract(data_json,'$.fit.level1'),'')!='restricted' AND coalesce(json_extract(data_json,'$.fit.sponsorship'),'')!='restricted' AND coalesce(json_extract(data_json,'$.fit.registration'),'')!='restricted'
+    AND ${MAIL_OPPORTUNITY_NEW_SOURCE_SQL}`;
    const freshProof=`json_extract(data_json,'$.research.publicEmployerVerified')=1 AND json_extract(data_json,'$.research.verification.version')=${MAIL_LEAD_DISCOVERY_VERSION}
     AND unixepoch(json_extract(data_json,'$.research.verification.checkedAt'))*1000 BETWEEN ${now-7*DAY-999} AND ${now+60000}
     AND coalesce(json_array_length(json_extract(data_json,'$.research.contactEvidence')),0)>0`;
@@ -358,8 +372,9 @@ export async function handleMailOpportunitiesRequest(request,env,context){
     AND json_extract(draft_json,'$.readyForReview')=1 AND json_extract(draft_json,'$.status')='ready_for_review'
     AND length(trim(json_extract(draft_json,'$.body')))>0 AND length(trim(json_extract(draft_json,'$.emailBody')))>0 AND length(json_extract(draft_json,'$.cvVersionId'))=36
     AND json_extract(draft_json,'$.outreachMode')=${mode} AND (${mode}='initial_enquiry' OR (received_at>=${now-MAX_AGE} AND coalesce(json_extract(data_json,'$.notificationEligible'),1)!=0))),0)=1`;
-   const generalWhere=`NOT (${prepared}) AND created_at BETWEEN 1 AND ${now-GENERAL_WAIT} AND ${LAST_RESEARCH}>0`;
-   const scope='FROM private_mail_opportunities o WHERE owner_id=? AND google_sub=? AND '+active;
+   const readyWhere=`${active} AND (${prepared}) AND NOT (${ALL_RECIPIENTS_CONTACTED})`;
+   const generalWhere=`${active} AND NOT (${prepared}) AND created_at BETWEEN 1 AND ${now-GENERAL_WAIT} AND ${LAST_RESEARCH}>0 AND NOT (${ALL_RECIPIENTS_CONTACTED})`;
+   const scope="FROM private_mail_opportunities o WHERE owner_id=? AND google_sub=? AND status IN ('suggested','reviewed')";
    const fit=key=>`coalesce(json_extract(data_json,'$.fit.${key}'),json_extract(fit_json,'$.${key}'),'unknown')`;
    const level1=fit('level1'),sponsorship=fit('sponsorship'),registration=fit('registration'),pesci=fit('pesci');
    const relevantOrder=`CASE
@@ -376,17 +391,17 @@ export async function handleMailOpportunitiesRequest(request,env,context){
     ELSE 3 END`;
    const rank=sort==='relevant'?relevantOrder:'';
    const generalOrder=`CASE WHEN ${freshProof} AND coalesce(json_extract(data_json,'$.sourceUnavailable'),0)=0 THEN 0 ELSE 1 END,`;
-   const order=(bucket==='general'?generalOrder:'')+(rank?rank+',':'')+'received_at DESC,id';
-   const where=bucket==='general'?generalWhere:prepared;
+   const order=(bucket==='general'?generalOrder:bucket==='research'&&sort==='ready'?`CASE WHEN ${readyWhere} THEN 0 ELSE 1 END,`:'')+(rank?rank+',':'')+'received_at DESC,id';
+   const where=bucket==='general'?generalWhere:bucket==='ready'?readyWhere:'1=1';
    // Eligibility is applied before OFFSET. Exact source evidence is also
    // checked on the returned rows before exposing a drafting action.
-   const rows=await all(env.GOOGLE_DB,`SELECT o.*,${bucket==='general'?LAST_RESEARCH:'NULL'} AS last_research_at ${scope} AND (${where}) ORDER BY ${order} LIMIT ? OFFSET ?`,owner,account.google_sub,limit+1,offset);
-   const counts=await first(env.GOOGLE_DB,`SELECT count(*) AS total,sum(read_at IS NULL) AS unread ${scope} AND (${prepared})`,owner,account.google_sub);
-   const total=bucket==='general'?(await first(env.GOOGLE_DB,`SELECT count(*) AS total ${scope} AND (${generalWhere})`,owner,account.google_sub))?.total:counts?.total;
-   return json({items:rows.slice(0,limit).map(row=>view(row,now)).filter(item=>item.bucket===bucket),bucket,sort,more:rows.length>limit,nextOffset:rows.length>limit?offset+limit:null,unreadCount:Number(counts?.unread)||0,total:Number(total)||0,private:true,automaticSending:false});
+   const rows=await all(env.GOOGLE_DB,`SELECT o.*,${bucket==='ready'?'NULL':LAST_RESEARCH} AS last_research_at,${bucket==='research'?PRIOR_CONTACT:'NULL'} AS prior_contact ${scope} AND (${where}) ORDER BY ${order} LIMIT ? OFFSET ?`,owner,account.google_sub,limit+1,offset);
+   const counts=await first(env.GOOGLE_DB,`WITH states AS MATERIALIZED (SELECT read_at,(${readyWhere}) AS ready ${scope}) SELECT count(*) AS allCount,sum(ready) AS total,sum(ready AND read_at IS NULL) AS unread FROM states`,owner,account.google_sub);
+   const total=bucket==='general'?(await first(env.GOOGLE_DB,`SELECT count(*) AS total ${scope} AND (${generalWhere})`,owner,account.google_sub))?.total:bucket==='research'?counts?.allCount:counts?.total;
+   return json({items:rows.slice(0,limit).map(row=>view(row,now)).filter(item=>bucket==='research'||item.bucket===bucket),bucket,sort,more:rows.length>limit,nextOffset:rows.length>limit?offset+limit:null,unreadCount:Number(counts?.unread)||0,total:Number(total)||0,allCount:Number(counts?.allCount)||0,private:true,automaticSending:false});
   }
   if(request.method==='GET'&&id&&!action){
-   const row=await first(env.GOOGLE_DB,`SELECT o.*,${LAST_RESEARCH} AS last_research_at FROM private_mail_opportunities o WHERE id=? AND owner_id=? AND google_sub=?`,id,owner,account.google_sub);if(!row)fail('mail_opportunity_not_found',404);
+   const row=await first(env.GOOGLE_DB,`SELECT o.*,${LAST_RESEARCH} AS last_research_at,${PRIOR_CONTACT} AS prior_contact FROM private_mail_opportunities o WHERE id=? AND owner_id=? AND google_sub=?`,id,owner,account.google_sub);if(!row)fail('mail_opportunity_not_found',404);
    const result=view(row);
    if(UUID.test(result.draft?.cvVersionId||''))result.draft=await hydrateMailOpportunityEdit(env,context,{...result.draft,id:row.id,clinicName:row.clinic_name,googleSubject:account.google_sub,sender:account.email,provenance:parse(row.data_json).provenance});
    return json(result);

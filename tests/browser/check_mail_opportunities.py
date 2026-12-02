@@ -110,7 +110,12 @@ def item(identifier, mailbox="primary"):
     research = {"status": "read" if researched else "queued", "verified": researched, "reason": None if researched else research_reason or "public_employer_verification_required", "checkedAt": "2026-11-18T02:00:00Z", "officialSourceUrl": "https://clinic.example.invalid/", "searchStatus": "search_not_configured", "sources": [{"url": "https://clinic.example.invalid/about", "kind": "root", "status": "read", "readAt": "2026-11-18T02:00:00Z"}, {"url": "https://www.linkedin.com/company/synthetic-practice", "kind": "public_social", "status": "discovered_not_read", "readAt": None}, {"url": "https://clinic.example.invalid/oauth/callback?code=PRIVATE_SHOULD_NOT_RENDER", "kind": "root", "status": "read", "readAt": "2026-11-18T02:00:00Z"}], "gaps": ["services_not_published", "training_not_published", "crisis_history_not_assessed", "INTERNAL_GAP_MUST_NOT_RENDER"]}
     if scenario == "source_restrictions":
         research["gaps"] = ["source_registration_restricted", "source_australian_residence_required", "source_level1_restricted", "source_sponsorship_restricted", "source_supervision_restricted", "source_img_restricted", "source_applications_closed", "source_deadline_expired"]
-    return {"id": identifier, "title": "General practitioner; supervision needs confirmation", "clinicName": name, "sourceUrl": "https://clinic.example.invalid/careers", "receivedAt": "2026-11-18T02:00:00Z", "mailbox": mailbox, "sourceKind": "linkedin_alert", "status": "suggested", "unread": True, "fit": {"priority": "high", "level1": "unknown", "sponsorship": "unknown", "pesci": "unknown"}, "bucket": bucket, "canPrepare": bucket == "ready" or bucket == "general" and identifier == general_ready, "generalReason": "published_recruitment_contact_required" if identifier == general_pending else None, "draft": letter_proposal(identifier, cv_latest, mailbox) if scenario in ["inline_cached", "inline_order"] else {"status": "not_prepared"}, "research": research, "outreachMode": "general_enquiry" if bucket == "general" else "initial_enquiry" if scenario.startswith("inline") and identifier == second else "job_application" if scenario.startswith("inline") else None, "provenance": {"gmailId": "syntheticMessage", "threadId": "syntheticThread"}}
+    result = {"id": identifier, "title": "General practitioner; supervision needs confirmation", "clinicName": name, "sourceUrl": "https://clinic.example.invalid/careers", "receivedAt": "2026-11-18T02:00:00Z", "mailbox": mailbox, "sourceKind": "linkedin_alert", "status": "suggested", "unread": True, "fit": {"priority": "high", "level1": "unknown", "sponsorship": "unknown", "pesci": "unknown"}, "bucket": bucket, "canPrepare": bucket == "ready" or bucket == "general" and identifier == general_ready, "generalReason": "published_recruitment_contact_required" if identifier == general_pending else None, "draft": letter_proposal(identifier, cv_latest, mailbox) if scenario in ["inline_cached", "inline_order"] else {"status": "not_prepared"}, "research": research, "outreachMode": "general_enquiry" if bucket == "general" else "initial_enquiry" if scenario.startswith("inline") and identifier == second else "job_application" if scenario.startswith("inline") else None, "provenance": {"gmailId": "syntheticMessage", "threadId": "syntheticThread"}}
+    if scenario == "all_leads" and identifier == researching:
+        result.update(priorContact={"status": "sent", "recordedAt": "2026-11-24T05:30:00Z"})
+    if scenario == "all_leads" and identifier == general_pending:
+        result.update(bucket="research", canPrepare=False, reviewReason="mail_opportunity_automatic_reply")
+    return result
 
 
 def route(request):
@@ -156,11 +161,11 @@ def route(request):
             request.fulfill(json=item(path.rsplit("/", 1)[-1], mailbox))
         elif scenario == "defer":
             pending.append((request, {"items": [item(first, mailbox)], "bucket": bucket, "unreadCount": 1, "more": False}))
-        elif scenario in ["buckets", "bucket_moved"]:
+        elif scenario in ["buckets", "bucket_moved", "all_leads"]:
             # Include one stray research record during the synthetic response
             # to ensure the browser rejects out-of-bucket rows independently.
-            ids = [general_ready, general_pending, researching] if bucket == "general" else [first, second, researching]
-            request.fulfill(json={"items": [item(candidate, mailbox) for candidate in ids], "bucket": bucket, "unreadCount": 2, "generalCount": 1 if scenario == "bucket_moved" else 2, "more": False})
+            ids = [first, second, general_ready, general_pending, researching] if bucket == "research" else [general_ready, general_pending, researching] if bucket == "general" else [first, second, researching]
+            request.fulfill(json={"items": [item(candidate, mailbox) for candidate in ids], "bucket": bucket, "unreadCount": 2, "generalCount": 1 if scenario == "bucket_moved" else 2, "allCount": 1504 if bucket == "research" else None, "more": False})
         elif bucket == "general":
             request.fulfill(json={"bucket": bucket, "items": [], "unreadCount": 2, "generalCount": 0, "more": False})
         else:
@@ -211,6 +216,15 @@ def route(request):
         else:
             request.fulfill(json={"readyForReview": True, "recipients": recipients_for(identifier), "subject": "Synthetic tailored application", "body": "Synthetic clinic-specific letter.\n\nOwn verified clinical experience.\n\nPlease let me know a convenient time to discuss how I can support your practice.\n\nSynthetic Applicant\nEmail: applicant@example.invalid", "cvVersionId": cv})
     elif path.endswith("/preview"):
+        if identifier == first and body["recipient"] == recipients[0] and scenario == "one_prior_recipient":
+            request.fulfill(status=409, json={"error": "mail_opportunity_already_sent", "priorContact": {"status": "sent", "recordedAt": "2026-11-24T05:30:00Z"}})
+            return
+        if identifier == first and scenario == "recipient_exclusions":
+            if body["recipient"] == recipients[0]:
+                request.fulfill(json={"readyForReview": False, "recipients": [], "excluded": [{"reason": "suppressed"}]})
+            else:
+                request.fulfill(json={"readyForReview": True, "recipients": [{"recipient": body["recipient"], "status": "delivery_unknown"}], "reviewHash": "must-not-be-approved"})
+            return
         if identifier == general_ready:
             assert scenario == "buckets" and body["recipient"] in recipients_for(identifier)
             data = letter_proposal(identifier, body["cvVersionId"], mailbox)
@@ -475,7 +489,7 @@ with sync_playwright() as playwright:
     page.reload()
     cards.first.get_by_role('button', name='بررسی و ارسال ایمیل', exact=True).click()
     expect(cards.first).to_contain_text('این پیام فعلاً یک سرنخ است')
-    assert 'mail_opportunity_public_evidence_required' not in cards.first.inner_text()
+    expect(cards.first.locator('.mail-opportunity-action-note')).to_contain_text('mail_opportunity_public_evidence_required')
     page.evaluate("document.documentElement.lang='en';document.documentElement.dataset.language='en';document.documentElement.dir='ltr';window.dispatchEvent(new Event('masir-language-change'))")
     expect(cards.first).to_contain_text('This message is currently a lead')
     assert not re.search(r'[\u0600-\u06ff]', panel.inner_text())
@@ -676,6 +690,40 @@ with sync_playwright() as playwright:
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), "Sorted mail opportunities overflow at " + str(width)
     assert not errors, errors
 
+    # A specific excluded-recipient reason survives a 200 response, and an
+    # old ambiguous provider result cannot be approved as a new send.
+    scenario = "recipient_exclusions"
+    page.goto(base)
+    before = len(writes)
+    cards.first.get_by_role("button", name="بررسی و ارسال ایمیل", exact=True).click()
+    reason = cards.first.locator(".mail-opportunity-action-note")
+    expect(reason).to_contain_text("suppressed")
+    expect(reason).to_contain_text("mail_opportunity_delivery_unknown")
+    expect(reason).to_contain_text("پوشهٔ ارسال‌شده‌های Gmail")
+    expect(cards.first.get_by_role("button", name="ارسال برای گیرندهٔ فعلی در دسترس نیست", exact=True)).to_be_disabled()
+    assert not [entry for entry in writes[before:] if entry["path"].endswith("/send")]
+
+    # An already-sent recipient stays excluded while the other can still be
+    # reviewed individually and submitted from the same frozen batch.
+    scenario = "one_prior_recipient"
+    page.goto(base)
+    before = len(writes)
+    cards.first.get_by_role("button", name="بررسی و ارسال ایمیل", exact=True).click()
+    expect(reason).to_contain_text("mail_opportunity_already_sent")
+    expect(reason).to_contain_text("درخواست قبلی به این گیرنده ارسال شده است")
+    expect(cards.first.locator(".mail-opportunity-recipients input").first).not_to_be_checked()
+    expect(cards.first.locator(".mail-opportunity-recipients input").first).to_be_disabled()
+    expect(cards.first.get_by_role("button", name="تأیید و ارسال ایمیل و رزومه", exact=True)).to_be_enabled()
+    cards.first.locator('header>input[type="checkbox"]').check()
+    dock.get_by_role("button", name="بازبینی و ارسال برای ۱ آگهی", exact=True).click()
+    expect(summary).to_contain_text("mail_opportunity_already_sent")
+    expect(summary.locator(".mail-opportunity-batch-delivery")).to_have_count(1)
+    expect(summary.locator(".mail-opportunity-batch-delivery")).to_contain_text(recipients[1])
+    assert not [entry for entry in writes[before:] if entry["path"].endswith("/send")]
+    summary.get_by_role("button", name="تأیید و ارسال برای ۱ آگهی", exact=True).click()
+    expect(dock.get_by_role("button", name="ارسال شد", exact=True)).to_be_disabled()
+    assert [entry["body"]["recipient"] for entry in writes[before:] if entry["path"].endswith("/send")] == [recipients[1]]
+
     # The inbox and fallback are separate server lists. A stale/stray research
     # item is hidden from both lists and an exact link cannot inject it.
     scenario = "buckets"
@@ -726,12 +774,28 @@ with sync_playwright() as playwright:
     expect(enquiry).to_have_count(0)
     expect(caution).to_have_count(0)
     expect(page.locator("#mail-opportunity-" + general_pending)).to_be_visible()
-    scenario = "buckets"
+    scenario = "all_leads"
     before = len(writes)
     page.goto(base + "/?mailOpportunity=" + researching)
-    expect(panel.get_by_role("alert")).to_contain_text("هنوز در حال بررسی است")
-    expect(page.locator("#mail-opportunity-" + researching)).to_have_count(0)
+    all_button = panel.get_by_role("button", name=re.compile("^همهٔ سرنخ‌ها"))
+    expect(all_button).to_have_attribute("aria-pressed", "true")
+    expect(all_button).to_contain_text("۱٬۵۰۴")
+    old_claim = page.locator("#mail-opportunity-" + researching)
+    expect(old_claim.locator(".mail-opportunity-action-note")).to_contain_text("mail_opportunity_already_sent")
+    expect(old_claim.locator(".mail-opportunity-action-note")).to_contain_text("زمان ثبت به وقت تهران")
+    expect(panel.locator(".mail-opportunities-selection, .mail-opportunity-send")).to_have_count(0)
     assert not [entry for entry in writes[before:] if researching in entry["path"]]
+    auto_reply = page.locator("#mail-opportunity-" + general_pending)
+    auto_reply.locator(".mail-opportunity-title").click()
+    expect(auto_reply.locator(".mail-opportunity-action-note")).to_contain_text("این پیام پاسخ خودکار به یک درخواست قبلی است")
+    cards.first.locator(".mail-opportunity-title").click()
+    expect(cards.first.get_by_role("button", name="بازبینی در صندوق نامه‌های آماده", exact=True)).to_be_visible()
+    assert not [entry for entry in writes[before:] if entry["path"].endswith(("/prepare", "/preview", "/send"))]
+    cards.first.get_by_role("button", name="بازبینی در صندوق نامه‌های آماده", exact=True).click()
+    expect(inbox_button).to_have_attribute("aria-pressed", "true")
+    expect(cards.first.locator(".mail-opportunity-review")).to_be_visible()
+    assert not [entry for entry in writes[before:] if entry["path"].endswith("/send")]
+    scenario = "buckets"
     general_button.click()
     page.evaluate("document.documentElement.lang='en';document.documentElement.dataset.language='en';document.documentElement.dir='ltr';window.dispatchEvent(new Event('masir-language-change'))")
     expect(panel.get_by_role("button", name=re.compile("^General enquiries"))).to_have_attribute("aria-pressed", "true")

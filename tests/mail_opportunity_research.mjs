@@ -35,6 +35,14 @@ function fixture(){
  };
  return {db,env,counts,calls,seed,membership,writer,fetcher,options:{now:NOW,membership,writingContextProvider:writer,fetcher,sleep:async()=>{}}};
 }
+function verifiedBank(f,{at=new Date(NOW-86400000).toISOString(),owner=OWNER}={}){
+ const site=origin+'/',contact=origin+'/contact';
+ const evidence={sourceStatus:'read',sourceURL:site,title:clinic+' | Home',lastAttempt:{status:'read',sourceURL:site,readAt:at},contactsReadAt:at,
+  contacts:[{type:'email',value:'manager@clinic.example.org',quote:'Practice Manager: manager@clinic.example.org',sourceURL:contact,readAt:at,method:'visible_text',contactRole:'application',sourceRelation:'linked_page'}],
+  research:{facts:[{category:'services',text:clinical,sourceURL:site,readAt:at}],sourcePages:[{status:'read',sourceURL:contact,readAt:at}]}};
+ f.db.prepare("INSERT INTO clinic_bank_leads(id,owner_id,profile_id,url,name,status,read_at,last_success_at,result_json,created_at,updated_at) VALUES(?,?,'arash',?,?,'public_contacts_found',?,?,?,?,?)").run('verified-own-bank',owner,site,clinic,at,at,JSON.stringify(evidence),at,at);
+ return at;
+}
 
 test('public research rejects authenticated/social/tracking/private targets and removes only known tracking parameters',()=>{
  for(const url of ['http://clinic.example.org/jobs','https://user:password@clinic.example.org/jobs','https://127.0.0.1/jobs','https://172.16.0.1/jobs','https://[::1]/jobs','https://169.254.169.254/jobs','https://clinic.local/jobs','https://clinic.example.org/account','https://clinic.example.org/%61uth/token','https://www.linkedin.com/jobs/view/123/','https://clinic.example.org/jobs?secret=hidden','https://clinic.example.org/jobs?return=https://attacker.org'])assert.equal(mailResearchURL(url),null,url);
@@ -82,6 +90,41 @@ test('a fresh page without old published contacts or clinic facts does not renew
  const f=fixture();f.seed(1,{data:{recipient:'old@clinic.example.org',recipients:['old@clinic.example.org'],contactBasis:{kind:'source_published_research_contact',sourceUrl:origin+'/old-contact'},clinicalFacts:[clinical],clinicalFactBasis:'source_published_statement',research:{validUntil:NOW-1}}});
  const plain=async(url)=>new URL(url).pathname==='/robots.txt'?new Response('',{status:404}):new Response(html('<p>Opening hours are 9 am to 5 pm.</p>'),{headers:{'Content-Type':'text/html'}});
  const result=await dispatch(f.env,{...f.options,fetcher:plain});assert.equal(result.draftReady,false);const data=JSON.parse(f.db.prepare('SELECT data_json FROM private_mail_opportunities').get().data_json);assert.deepEqual(data.recipients,[]);assert.equal(data.contactBasis,null);assert.deepEqual(data.clinicalFacts,[]);
+});
+
+test('a bounded partial clinic read can use the earlier exact fresh bank evidence without refreshing its date',async()=>{
+ const f=fixture(),at=verifiedBank(f),row=f.seed(1,{source_url:origin+'/',data:{sourceUrl:origin+'/'}});
+ const fetcher=async url=>new URL(url).pathname==='/robots.txt'?new Response('',{status:404}):new Response(html('<h1>'+clinic+'</h1><p>Opening hours are 9 am to 5 pm.</p>'),{headers:{'Content-Type':'text/html'}});
+ const receipt=await dispatch(f.env,{...f.options,fetcher});assert.equal(receipt.draftReady,true,JSON.stringify(receipt));
+ const saved=f.db.prepare('SELECT data_json,draft_json FROM private_mail_opportunities WHERE id=?').get(row.id),data=JSON.parse(saved.data_json),draft=JSON.parse(saved.draft_json);
+ assert.equal(draft.outreachMode,'initial_enquiry');assert.match(draft.body,/chronic disease/i);
+ assert.equal(data.research.verification.checkedAt,at);assert.equal(data.contactBasis.readAt,at);
+ assert.equal(f.db.prepare('SELECT last_success_at FROM clinic_bank_leads').get().last_success_at,at);
+ assert.equal(f.db.prepare('SELECT next_attempt_at FROM private_mail_opportunity_research WHERE opportunity_id=?').get(row.id).next_attempt_at,NOW+86400000);
+});
+
+test('a named robots-blocked board lead uses independently verified bank proof before fetching more pages',async()=>{
+ const f=fixture(),at=verifiedBank(f),source='https://www.seek.com.au/job/123';
+ f.seed(1,{source_url:source,data:{sourceUrl:source}});
+ const fetcher=async url=>{
+  assert.equal(url,'https://www.seek.com.au/robots.txt');
+  return new Response('User-agent: *\nDisallow: /',{headers:{'Content-Type':'text/plain'}});
+ };
+ const receipt=await dispatch(f.env,{...f.options,fetcher});assert.equal(receipt.draftReady,true,JSON.stringify(receipt));assert.equal(receipt.publicRequests,1);
+ const saved=f.db.prepare('SELECT data_json,draft_json FROM private_mail_opportunities').get(),data=JSON.parse(saved.data_json),draft=JSON.parse(saved.draft_json);
+ assert.equal(draft.outreachMode,'initial_enquiry');assert.equal(data.applicationSourceVerified,false);assert.equal(data.canonicalApplicationURL,null);
+ assert.deepEqual(data.research.originalAdvertisement,{sourceURL:source,status:'robots_blocked',readAt:new Date(NOW).toISOString()});assert.equal(data.contactBasis.readAt,at);
+});
+
+test('fresh source restrictions, failed contact reads, suppression and another owner prevent bank reuse',async()=>{
+ for(const condition of ['source-restricted','contact-unavailable','suppressed','other-owner']){
+  const f=fixture();verifiedBank(f,{owner:condition==='other-owner'?OTHER:OWNER});f.seed(1,{source_url:origin+'/',data:{sourceUrl:origin+'/'}});
+  if(condition==='suppressed')f.db.prepare('INSERT INTO mail_automation_suppressions VALUES(?,?,?,?)').run(OWNER,'manager@clinic.example.org','do_not_contact',new Date(NOW).toISOString());
+  const body=condition==='source-restricted'?'<p>Level 1 supervision is not available.</p>':condition==='contact-unavailable'?'<a href="/contact">Contact</a>':'';
+  const fetcher=async url=>new URL(url).pathname==='/robots.txt'||new URL(url).pathname==='/contact'?new Response('',{status:404}):new Response(html('<h1>'+clinic+'</h1>'+body+'<p>Opening hours are 9 am to 5 pm.</p>'),{headers:{'Content-Type':'text/html'}});
+  const receipt=await dispatch(f.env,{...f.options,fetcher});assert.equal(receipt.draftReady,false,condition);
+  assert.equal(f.db.prepare('SELECT notification_eligible FROM private_mail_opportunities').get().notification_eligible,0);
+ }
 });
 
 test('a contact-only public reading prepares a general enquiry only once five days have passed',async()=>{

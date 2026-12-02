@@ -1,8 +1,8 @@
-import { getGoogleAccess } from './google-oauth.mjs';
+import { getGoogleAccess, GoogleError } from './google-oauth.mjs';
 import { createDocx } from './docx.mjs';
-import { getOwnedMailReplyContext } from './google-mail.mjs';
+import { getOwnedMailReplyContext, MailError } from './google-mail.mjs';
 import { getOwnedClinicFollowUpContext } from './clinic-correspondence.mjs';
-import {getOwnedMailOpportunityContext} from './mail-opportunities.mjs';
+import {getOwnedMailOpportunityContext,MailOpportunityError} from './mail-opportunities.mjs';
 import {buildGpApplicationAttachments,buildGpApplicationEmail,GP_APPLICATION_DOCUMENT_VERSION,GpMailDocumentError} from './gp-mail-documents.mjs';
 
 const LIMIT = 20, MAX_MIME = 1400000, MAX_DRIVE_BYTES=1000000;
@@ -54,6 +54,8 @@ function stmt(db,sql,...args){return db.prepare(sql).bind(...args);}
 async function all(db,sql,...args){return (await stmt(db,sql,...args).all()).results||[];}
 function queuedApplicationAttachments(value){try{const files=JSON.parse(value);return Array.isArray(files)&&files.length===2&&files.every(file=>typeof file?.name==='string'&&file.name.length<=300&&file.mimeType==='application/pdf'&&/^[a-f0-9]{64}$/.test(file.hash)&&Number.isSafeInteger(file.size)&&file.size>0)?files:null;}catch{return null;}}
 function publicItem(row){const attachments=queuedApplicationAttachments(row.attachment_name);return {id:row.id,recipient:row.recipient,sender:row.google_email,subject:row.subject,status:row.status,createdAt:row.created_at,attemptedAt:row.attempted_at||null,gmailMessageId:row.gmail_message_id||null,cvVersionId:row.cv_version_id||null,attachmentName:attachments?.[0]?.name||row.attachment_name||null,...(attachments?{attachments}:{}),replyThreadId:row.reply_thread_id||null,followUp:Boolean(row.follow_up_context),mailOpportunity:Boolean(row.mail_opportunity_context)};}
+function priorContact(row){return {status:row.status==='sent'&&!row.gmail_message_id?'delivery_unknown':row.status,recordedAt:row.attempted_at||row.created_at};}
+export function mailOpportunityPriorContactCode(receipt){return receipt?.status==='sent'?'mail_opportunity_already_sent':receipt?.status==='queued'?'mail_opportunity_pending_dispatch':'mail_opportunity_delivery_unknown';}
 function rootOwner(context){return context.rootUserId||context.userId;}
 async function dispatchScheduleGuard(env,context,rows){
  const db=dbFor(env),exists=await stmt(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='mail_scheduled_approvals' LIMIT 1").first();
@@ -186,8 +188,8 @@ async function prepare(env,context,payload,fetcher){
     const raw=mime({sender:account.email,recipient:email,subject,text,attachment,attachments,messageId:id,reply});
     if(encoder.encode(raw).length>MAX_MIME)throw new SendError(413,'mail_too_large');
     if(mailOpportunity&&!existing){
-      const prior=await stmt(db,"SELECT id FROM google_send_queue WHERE owner_id IN (?,?) AND recipient=? AND (json_extract(mail_opportunity_context,'$.applicationKey')=? OR json_extract(mail_opportunity_context,'$.id')=?) AND status IN ('queued','sending','sent','delivery_unknown') LIMIT 1",rootOwner(context),rootOwner(context)+':secondary',email,await hash(mailOpportunity.applicationKey),mailOpportunity.id).first();
-      if(prior)throw new SendError(409,'mail_opportunity_already_prepared_or_sent');
+      const prior=await stmt(db,"SELECT status,attempted_at,created_at,gmail_message_id FROM google_send_queue WHERE owner_id IN (?,?) AND recipient=? AND (json_extract(mail_opportunity_context,'$.applicationKey')=? OR json_extract(mail_opportunity_context,'$.id')=?) AND status IN ('queued','sending','sent','delivery_unknown') ORDER BY created_at DESC LIMIT 1",rootOwner(context),rootOwner(context)+':secondary',email,await hash(mailOpportunity.applicationKey),mailOpportunity.id).first();
+      if(prior){const receipt=priorContact(prior);throw Object.assign(new SendError(409,mailOpportunityPriorContactCode(receipt)),{priorContact:receipt});}
     }
     recipients.set(email,{id,email,subject,fingerprint,raw,existing,cvVersionId:payload.cvVersionId||null,attachmentName:attachments?JSON.stringify(attachments.map(({bytes,...meta})=>meta)):attachment?.name||null,replyThreadId:reply?.threadId||null,followUpContext:followingUp?JSON.stringify({messageId:reply.messageId,threadId:reply.threadId,to:reply.to}):null,mailOpportunityContext:mailOpportunity?JSON.stringify({id:mailOpportunity.id,recipient:email,bodyHash:await hash(mailOpportunity.body),rootOwner:rootOwner(context),applicationKey:await hash(mailOpportunity.applicationKey),editedDraftId:mailOpportunity.editedDraftId||null}):null});
   }
@@ -195,7 +197,7 @@ async function prepare(env,context,payload,fetcher){
   const reserved=Number((await stmt(db,'SELECT count(*) AS n FROM google_send_queue WHERE owner_id=? AND created_day=?',context.userId,createdDay).first()).n);
   return {account,recipients:[...recipients.values()],excluded,createdDay,reserved,...(attachments?{attachments:attachments.map(({bytes,...meta})=>meta)}:{}),attachment:attachment?.source==='google_drive'?{name:attachment.name,mimeType:attachment.mimeType,size:attachment.size,hash:attachment.hash,source:attachment.source}:null};
 }
-function preview(data){return {attachment:data.attachment,...(data.attachments?{attachments:data.attachments}:{}),sender:data.account.email,recipients:data.recipients.map(item=>({recipient:item.email,subject:item.subject,existingId:item.existing?.id||null,status:item.existing?.status||'preview',cvVersionId:item.cvVersionId,attachmentName:data.attachments?.[0]?.name||item.attachmentName,replyThreadId:item.replyThreadId})),excluded:data.excluded,dailyLimit:LIMIT,reservedToday:data.reserved,newCount:data.recipients.filter(item=>!item.existing).length,quotaTimezone:'UTC',sendingAutomatic:false};}
+function preview(data){return {attachment:data.attachment,...(data.attachments?{attachments:data.attachments}:{}),sender:data.account.email,recipients:data.recipients.map(item=>({recipient:item.email,subject:item.subject,existingId:item.existing?.id||null,status:item.existing?.status||'preview',cvVersionId:item.cvVersionId,attachmentName:data.attachments?.[0]?.name||item.attachmentName,replyThreadId:item.replyThreadId,...(item.mailOpportunityContext&&['sent','sending','delivery_unknown'].includes(item.existing?.status)?{priorContact:priorContact(item.existing)}:{})})),excluded:data.excluded,dailyLimit:LIMIT,reservedToday:data.reserved,newCount:data.recipients.filter(item=>!item.existing).length,quotaTimezone:'UTC',sendingAutomatic:false};}
 async function enqueue(env,context,payload,fetcher){
   if(payload.driveFileId&&(typeof payload.driveAttachmentHash!=='string'||!/^([a-f0-9]{64})$/.test(payload.driveAttachmentHash)))throw new SendError(400,'drive_attachment_review_required');
   const db=dbFor(env),data=await prepare(env,context,payload,fetcher),items=[],excluded=[...data.excluded];
@@ -301,5 +303,5 @@ export async function handleGoogleSendRequest(request,env,context,fetcher=fetch)
     const email=mailbox(payload.email);
     await db.batch([stmt(db,'INSERT INTO google_send_suppressions(owner_id,email,created_at) VALUES(?,?,?) ON CONFLICT DO NOTHING',context.userId,email,now()),stmt(db,"INSERT INTO mail_automation_suppressions(owner_id,email,reason,created_at) VALUES(?,?,?,?) ON CONFLICT(owner_id,email) DO NOTHING",rootOwner(context),email,'owner_suppressed',now()),stmt(db,"UPDATE google_send_queue SET status='suppressed' WHERE owner_id IN (?,?) AND recipient=? AND status='queued'",rootOwner(context),rootOwner(context)+':secondary',email)]);
     return json({email,suppressed:true});
-  }catch(error){const known=error instanceof SendError||error instanceof GpMailDocumentError;return json({error:known?error.code:'google_mail_unavailable',...(error instanceof GpMailDocumentError&&error.document?{document:error.document}:{})},known?error.status:(Number.isInteger(error.status)&&error.status>=400&&error.status<600?error.status:503));}
+  }catch(error){const known=error instanceof SendError||error instanceof GpMailDocumentError||error instanceof MailOpportunityError||error instanceof MailError||error instanceof GoogleError;return json({error:known?error.code:'google_mail_unavailable',...(error instanceof GpMailDocumentError&&error.document?{document:error.document}:{}),...(error instanceof SendError&&error.priorContact?{priorContact:error.priorContact}:{})},known?error.status:(Number.isInteger(error.status)&&error.status>=400&&error.status<600?error.status:503));}
 }

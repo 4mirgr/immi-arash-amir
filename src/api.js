@@ -43,7 +43,7 @@ export async function apiResponse(path, options = {}) {
     ...(!options.signal && (!options.method || options.method.toUpperCase()==='GET') ? {signal:AbortSignal.timeout(20000)} : {}),
   });
   if (!response.ok) {
-    let code=null,retry={},actionNotStarted=false;
+    let code=null,retry={},actionNotStarted=false,priorContact=null;
     let message =
       response.status === 501
         ? "این قابلیت در نسخهٔ ابری هنوز فعال نشده است."
@@ -51,6 +51,8 @@ export async function apiResponse(path, options = {}) {
     try {
       const payload = await response.json();
       if(typeof payload?.error==='string'&&/^[a-z][a-z0-9_/-]{0,99}$/.test(payload.error))code=payload.error;
+      const prior=payload?.priorContact;
+      if(response.status===409&&['mail_opportunity_already_sent','mail_opportunity_pending_dispatch','mail_opportunity_delivery_unknown'].includes(code)&&['sent','queued','sending','delivery_unknown'].includes(prior?.status)&&typeof prior.recordedAt==='string'&&prior.recordedAt.length<=32&&/^\d{4}-\d{2}-\d{2}T/.test(prior.recordedAt)&&Number.isFinite(Date.parse(prior.recordedAt)))priorContact={status:prior.status,recordedAt:prior.recordedAt};
       actionNotStarted=response.status===503&&code==='storage_daily_read_limit'&&payload?.actionNotStarted===true;
       retry=responseRetryMetadata(payload,response.headers);
       const siteAuthRejection=(response.status===401&&['Sign in required','Session is invalid or expired'].includes(payload.error))||(response.status===403&&['An invited account is required','Account has not been provisioned for this workspace'].includes(payload.error));
@@ -60,7 +62,7 @@ export async function apiResponse(path, options = {}) {
       else if (payload.error && response.status !== 500)
         message = typeof payload.error === "string" ? payload.error : message;
     } catch {retry=responseRetryMetadata(null,response.headers);}
-    throw Object.assign(new Error(message), { status: response.status,...(code?{code}:{}),...retry,...(actionNotStarted?{actionNotStarted:true}:{}) });
+    throw Object.assign(new Error(message), { status: response.status,...(code?{code}:{}),...retry,...(actionNotStarted?{actionNotStarted:true}:{}),...(priorContact?{priorContact}:{}) });
   }
   return response;
 }

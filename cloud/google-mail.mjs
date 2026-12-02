@@ -5,7 +5,7 @@ const SUPERVISION_SUPPORT='(?:(?:level|tier)\\s*(?:1|one)\\s+)?supervision',SPON
 const UNAVAILABLE_SUPPORT=new RegExp('\\b(?:no\\s+'+AVAILABILITY_SUPPORT+'|neither\\s+'+AVAILABILITY_SUPPORT+'\\s+nor\\s+'+AVAILABILITY_SUPPORT+')\\s+(?:(?:is|are)\\s+)?(?:currently\\s+)?available\\b','i');
 
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
-class MailError extends Error{constructor(status,code){super(code);this.status=status;this.code=code;}}
+export class MailError extends Error{constructor(status,code){super(code);this.status=status;this.code=code;}}
 const clean=value=>String(value||'').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'');
 const trimBytes=(text,max=MAX_BODY)=>new TextDecoder().decode(new TextEncoder().encode(clean(text)).slice(0,max),{stream:true});
 const header=(payload,name)=>clean(payload?.headers?.find(h=>String(h.name).toLowerCase()===name)?.value).slice(0,2000);

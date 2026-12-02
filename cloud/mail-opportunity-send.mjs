@@ -1,7 +1,7 @@
 // One explicit review freezes one private source-derived application. Reading,
 // drafting and Telegram alerts never call this adapter's transport branch.
 import {prepareOwnedMailOpportunity} from './mail-opportunities.mjs';
-import {handleGoogleSendRequest} from './google-send.mjs';
+import {handleGoogleSendRequest,mailOpportunityPriorContactCode} from './google-send.mjs';
 import {buildGpApplicationAttachments,buildGpApplicationEmail} from './gp-mail-documents.mjs';
 
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
@@ -26,7 +26,7 @@ export async function handleMailOpportunitySendRequest(request,env,context,fetch
   const selected=await input(request);
   if(match[2]==='send'&&selected.confirmSend!==true)fail('explicit_send_approval_required',409);
   const proposal=await prepareOwnedMailOpportunity(env,context,match[1],{cvVersionId:selected.cvVersionId});
-  if(!proposal?.readyForReview) return json({error:'mail_opportunity_evidence_required',missing:proposal?.missing||proposal?.missingFields||[],proposal,sent:false},409);
+  if(!proposal?.readyForReview){const missing=proposal?.missing||proposal?.missingFields||[];return json({error:missing[0]||'mail_opportunity_evidence_required',missing,sent:false},409);}
   if(selected.editedDraftId!==undefined&&selected.editedDraftId!==proposal.editedDraftId||match[2]==='send'&&(selected.editedDraftId||null)!==(proposal.editedDraftId||null))fail('mail_opportunity_edit_context_changed',409);
   const availableRecipients=[...new Set((proposal.recipients||[]).map(item=>typeof item==='string'?item:item?.recipient||item?.value).filter(Boolean))];
   const recipient=(selected.recipient||availableRecipients[0]||'').toLowerCase();
@@ -43,6 +43,9 @@ export async function handleMailOpportunitySendRequest(request,env,context,fetch
   if(match[2]==='preview'){
    const response=await handleGoogleSendRequest(actionRequest('preview'),env,frozen,fetcher);preview=await response.json();
    if(!response.ok)return json(preview,response.status);
+   const priorContact=preview.recipients?.[0]?.priorContact;
+   if(priorContact)return json({error:mailOpportunityPriorContactCode(priorContact),priorContact,sent:false},409);
+   if(!preview.recipients?.length)return json({error:preview.excluded?.[0]?.reason||'mail_opportunity_recipient_unavailable',sent:false},409);
    attachments=preview.attachments;
   }else{
    attachments=(await buildGpApplicationAttachments({...applicationDocuments,cvText:cvs[0].text})).map(({name,mimeType,hash,size})=>({name,mimeType,hash,size}));
@@ -67,6 +70,6 @@ export async function handleMailOpportunitySendRequest(request,env,context,fetch
    if(!dispatched.ok)return json({...delivered,id:match[1],automaticRetry:false},dispatched.status);
   }
   const result=delivered.items?.find(item=>item.id===queue.id),status=result?.status||'delivery_unknown';
-  return json({...delivered,id:match[1],outreachMode:proposal.outreachMode,recipient,status,sent:status==='sent',automaticRetry:false});
+  return json({...delivered,id:match[1],outreachMode:proposal.outreachMode,recipient,status,reason:result?.reason||null,sent:status==='sent',automaticRetry:false});
  }catch(error){return json({error:/^[a-z_]{3,80}$/.test(error?.code||error?.message||'')?(error.code||error.message):'mail_opportunity_send_unavailable',...(['cv','cover_letter'].includes(error?.document)?{document:error.document}:{}),automaticRetry:false},Number.isInteger(error?.status)?error.status:503);}
 }

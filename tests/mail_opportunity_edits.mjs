@@ -117,12 +117,19 @@ test('five-day general enquiry stays out of the ready inbox, requires real resea
  f.reset();const approved={cvVersionId:cv1,recipient:preview.recipient,reviewHash:preview.reviewHash,confirmSend:true};
  response=await f.send(id,'send',approved);const result=await response.json();assert.equal(response.status,200,JSON.stringify(result));assert.equal(result.sent,true);assert.equal(f.counts.sends,1);assert(f.counts.queries+f.counts.http+2<=50,JSON.stringify(f.counts));
  response=await f.send(id,'send',approved);assert.equal(response.status,200);assert.equal(f.counts.sends,1,'queued receipt is never dispatched again');
+ response=await f.send(id,'preview',{cvVersionId:cv1});assert.equal(response.status,409);assert.equal((await response.json()).error,'mail_opportunity_already_sent');
  f.db.prepare("UPDATE private_mail_opportunities SET data_json=json_set(data_json,'$.sourceUnavailable',json('true')) WHERE id=?").run(id);
- assert.equal((await list('general')).items[0].canPrepare,false);assert.equal((await f.send(id,'send',approved)).status,409);assert.equal(f.counts.sends,1);
+ assert.deepEqual((await list('general')).items,[]);assert.equal((await f.send(id,'send',approved)).status,409);assert.equal(f.counts.sends,1);
  f.db.prepare("UPDATE private_mail_opportunities SET data_json=json_remove(data_json,'$.sourceUnavailable') WHERE id=?").run(id);
  await seedVerifiedMailOpportunity(f.db,id,{profile,cvText,cvVersionId:cv1});
- assert.deepEqual((await list('ready')).items.map(item=>item.id),[id]);
- response=await f.send(id,'preview',{cvVersionId:cv1});assert.equal(response.status,409);assert.equal((await response.json()).error,'mail_opportunity_already_prepared_or_sent');assert.equal(f.counts.sends,1);
+ assert.deepEqual((await list('ready')).items,[]);
+ const prior=(await list('research')).items[0];assert.equal(prior.id,id);assert.equal(prior.priorContact.status,'sent');assert.match(prior.priorContact.recordedAt,/^\d{4}-\d{2}-\d{2}T/);assert.equal(prior.canPrepare,false);
+ response=await f.send(id,'preview',{cvVersionId:cv1});assert.equal(response.status,409);assert.equal((await response.json()).error,'mail_opportunity_already_sent');assert.equal(f.counts.sends,1);
+});
+test('a live Gmail source rejection survives preview with its precise reason',async()=>{
+ const f=await fixture(),id=await f.seed();
+ f.messages.clear();
+ const response=await f.send(id,'preview',{cvVersionId:cv1});assert.equal(response.status,409);assert.equal((await response.json()).error,'mail_opportunity_source_removed');assert.equal(f.counts.sends,0);
 });
 test('a changed source or failed atomic edit storage leaves no orphan ready artifact',async()=>{
  const f=await fixture(),id=await f.seed();

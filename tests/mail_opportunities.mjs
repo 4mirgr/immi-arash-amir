@@ -14,7 +14,7 @@ function rawMessage(id='mail1',overrides={}){
 }
 const message=(id,overrides)=>normalizeMessage(rawMessage(id,overrides));
 function fixture(){
- const db=new DatabaseSync(':memory:');for(const file of ['google-schema.sql','mail-opportunities-schema.sql','mail-opportunity-research-schema.sql','clinic-bank-schema.sql','mail-automation-schema.sql'])db.exec(readFileSync(new URL('../cloud/'+file,import.meta.url),'utf8'));
+ const db=new DatabaseSync(':memory:');for(const file of ['google-schema.sql','google-send-schema.sql','mail-opportunities-schema.sql','mail-opportunity-research-schema.sql','clinic-bank-schema.sql','mail-automation-schema.sql'])db.exec(readFileSync(new URL('../cloud/'+file,import.meta.url),'utf8'));
  let queries=0;const binding={prepare(sql){let args=[];return{bind(...values){assert(values.length<=100,'D1 binding limit');args=values;return this;},async first(){queries++;return db.prepare(sql).get(...args)||null;},async all(){queries++;return {results:db.prepare(sql).all(...args)};},async run(){queries++;return {meta:db.prepare(sql).run(...args)};}};}};
  const env={GOOGLE_DB:binding},contexts={primary:{userId:owner,rootUserId:owner,profileId:'arash',mailbox:'primary'},secondary:{userId:owner+':secondary',rootUserId:owner,profileId:'arash',mailbox:'secondary'},other:{userId:other,rootUserId:other,profileId:'arash',mailbox:'primary'}};
  for(const [context,sub]of [[contexts.primary,'sub1'],[contexts.secondary,'sub2'],[contexts.other,'sub3']])db.prepare('INSERT INTO google_accounts VALUES(?,?,?,?,?,?,?,?,?)').run(context.userId,'arash',sub,'applicant@example.invalid','[]','not-real',0,'connected',now);
@@ -23,6 +23,17 @@ function fixture(){
 test('received GP opportunities are private findings; Sent, non-medical, quoted, spam and unrelated-country messages are excluded',async()=>{
  assert.equal((await extractMailOpportunityCandidates(message('m1'))).length,1);
  for(const m of [message('sent',{raw:{labelIds:['SENT']}}),message('spam',{raw:{labelIds:['SPAM']}}),message('draft',{raw:{labelIds:['DRAFT']}}),message('notjob',{subject:'Clinical case conference',body:'A general practitioner from Australia discusses wound care.'}),message('uk',{from:'manager@practice.example.invalid',subject:'GP vacancy',body:'General Practitioner job available in London, United Kingdom.'}),message('quoted',{subject:'Thanks',body:'Thank you.\n\nOn Monday, Synthetic Applicant wrote:\n> General Practitioner position in Australia.\n> A GP job is available at Harbour Medical Centre.'})])assert.equal((await extractMailOpportunityCandidates(m)).length,0,m.id);
+});
+test('automatic acknowledgements and GP application replies stay in correspondence rather than becoming new vacancies',async()=>{
+ for(const subject of ['Automatic reply: GP Application – Harbour Medical Centre','Re: Out of Office: GP Application – Harbour Medical Centre','Re: GP Application – Harbour Medical Centre','RE: General Practitioner application – Harbour Medical Centre'])assert.deepEqual(await extractMailOpportunityCandidates(message('reply',{subject})),[]);
+ assert.equal((await extractMailOpportunityCandidates(message('offer',{subject:'General Practitioner position at Harbour Medical Centre'}))).length,1);
+ const f=fixture();await ingestMailOpportunities(f.env,f.primary,[message('legacy')],f.identity,{writingContext:writing});
+ const {id}=f.db.prepare('SELECT id FROM private_mail_opportunities').get();await seedVerifiedMailOpportunity(f.db,id,writing,{now});
+ f.db.prepare('UPDATE private_mail_opportunities SET title=? WHERE id=?').run('Automatic reply: GP Application – Harbour Medical Centre',id);
+ const call=path=>handleMailOpportunitiesRequest(new Request('https://workspace.example/api/google/mail-opportunities'+path),f.env,f.primary);
+ const ready=await(await call('')).json();assert.deepEqual(ready.items,[]);assert.equal(ready.unreadCount,0);assert.equal(ready.allCount,1);
+ const all=await(await call('?bucket=research')).json();assert.equal(all.bucket,'research');assert.equal(all.items[0].reviewReason,'mail_opportunity_automatic_reply');assert.equal(all.items[0].canPrepare,false);
+ await assert.rejects(()=>prepareOwnedMailOpportunity(f.env,f.primary,id,{cvVersionId:cv},{writingContext:writing}),/mail_opportunity_automatic_reply/);
 });
 test('LinkedIn digest creates separate GP job candidates and ignores no-reply as a recruitment recipient',async()=>{
  const m=message('digest',{from:'LinkedIn <jobs-noreply@linkedin.com>',subject:'Jobs for you in Australia',body:'General Practitioner jobs in Australia. Multiple job opportunities.'});

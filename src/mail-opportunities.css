@@ -9,6 +9,12 @@
 .mail-opportunity-general-count{border-radius:1rem;background:#e6bf7218;padding-inline:.45rem;font-size:.75rem}
 .mail-opportunity-list-help{max-width:none;margin-block:.3rem .6rem}
 .mail-opportunity-contact-pending{color:var(--muted,#b1c3da);font-size:.78rem;line-height:1.65}
+.mail-opportunity-action-note{display:grid;justify-items:start;gap:.45rem;min-width:0;margin-block:0 .85rem;line-height:1.75}
+.mail-opportunity-action-note>strong{font-size:.86rem}
+.mail-opportunity-failure{min-width:0;max-width:100%;overflow-wrap:anywhere;line-height:1.7;font-size:.81rem}
+.mail-opportunity-failure p{margin:0}
+.mail-opportunity-failure small{display:block;color:var(--muted,#b1c3da);font-size:.75rem}
+.mail-opportunity-open-list{margin-block:0 .85rem}
 .mail-opportunity-mode.mode-general_enquiry{border-color:#e6bf7265;background:#e6bf7210}
 .mail-opportunities-controls{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.8rem;margin-block:1rem}
 .mail-opportunities-controls label{display:flex;flex-direction:column;gap:.35rem;min-width:0;font-size:.84rem}

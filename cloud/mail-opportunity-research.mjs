@@ -2,10 +2,11 @@
 // page is evidence of its published wording, not an accepted job or supervision.
 import {readQueuedPage,PUBLIC_PAGE_REQUEST_LIMIT} from './public-page-worker.mjs';
 import {buildClinicResearchContext,selectClinicResearchLinks,extractClinicResearchStatements} from './clinic-research-context.mjs';
-import {prepareMailOpportunityDraft} from './mail-opportunities.mjs';
+import {prepareMailOpportunityDraft,MAIL_OPPORTUNITY_NEW_SOURCE_SQL} from './mail-opportunities.mjs';
 import {checkAutomationMembership} from './automation-membership.mjs';
 import {assessOpportunityFit} from './opportunity-fit.mjs';
-import {assessMailOutreachEvidence,assessGeneralMailOutreachEvidence,MAIL_LEAD_DISCOVERY_VERSION,mailLeadPublicURL,mailEmployerPublicURL,mailPublicEmployerHints,inferMailLeadEmployerName,mailPageNamesEmployer,mailEmployerIdentityEvidence,resolveOwnedMailClinicSource,selectMailEmployerLinks,discoverMailClinicSocialLinks,hasFreshMailPublicEmployerEvidence,upsertOwnedMailClinicEvidence} from './mail-lead-discovery.mjs';
+import {assessMailOutreachEvidence,assessGeneralMailOutreachEvidence,MAIL_LEAD_DISCOVERY_VERSION,MAIL_PUBLIC_EVIDENCE_MAX_AGE,mailLeadPublicURL,mailEmployerPublicURL,mailPublicEmployerHints,inferMailLeadEmployerName,isMailEmploymentBoard,mailPageNamesEmployer,mailEmployerIdentityEvidence,resolveOwnedMailClinicSource,selectMailEmployerLinks,discoverMailClinicSocialLinks,hasFreshMailPublicEmployerEvidence,upsertOwnedMailClinicEvidence} from './mail-lead-discovery.mjs';
+import {applyOwnedMailClinicBankProof} from './mail-clinic-bank-proof.mjs';
 import {discoverMailEmployerSearch,mailEmployerSearchName} from './mail-lead-search.mjs';
 import {isMailTrackingSourceURL,publishedGPEmployerName,publicGPHeadlineMatchesPage} from './mail-public-job-headline.mjs';
 
@@ -20,6 +21,7 @@ const parse=value=>{try{const out=JSON.parse(value||'{}');return out&&typeof out
 const text=(value,max=1000)=>typeof value==='string'?value.replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim().slice(0,max):'';
 const hostname=value=>new URL(value).hostname.toLowerCase().replace(/^www\./,'');
 const readOK=record=>['read','read_partial'].includes(record?.status);
+const timestamp=value=>typeof value==='number'?value:Date.parse(value||'');
 const validEmail=value=>typeof value==='string'&&value.length<=254&&/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$/.test(value)&&!NO_REPLY.test(value);
 function isGPEmploymentPage(page){
  if(!readOK(page))return false;
@@ -135,7 +137,7 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
  const selected=await first(db,`SELECT o.id,o.owner_id,o.root_owner_id,o.google_sub,o.profile_id,o.updated_at
   FROM google_accounts g CROSS JOIN private_mail_opportunities o INDEXED BY private_mail_opportunities_owner ON g.owner_id=o.owner_id AND g.google_sub=o.google_sub AND g.profile_id=o.profile_id AND g.status='connected'
   LEFT JOIN private_mail_opportunity_research r ON r.opportunity_id=o.id AND r.owner_id=o.owner_id AND r.google_sub=o.google_sub
-  WHERE o.profile_id='arash' AND o.status IN ('suggested','reviewed') AND coalesce(r.lease_until,0)<=?
+  WHERE o.profile_id='arash' AND o.status IN ('suggested','reviewed') AND ${MAIL_OPPORTUNITY_NEW_SOURCE_SQL} AND coalesce(r.lease_until,0)<=?
   AND (r.opportunity_id IS NULL OR r.next_attempt_at<=? OR r.source_updated_at<o.updated_at OR coalesce(json_extract(${receipt},'$.discoveryVersion'),0)<?)
   ORDER BY ${prioritizeUsable?`CASE
    WHEN coalesce(json_extract(${receipt},'$.draftReady'),0)=1 OR json_extract(CASE WHEN json_valid(o.draft_json) THEN o.draft_json ELSE '{}' END,'$.readyForReview')=1 THEN 0
@@ -169,6 +171,43 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
    WHERE id=? AND owner_id=? AND google_sub=? AND source_url IS ? AND status IN ('suggested','reviewed') RETURNING updated_at`,reason,now,now,row.id,context.userId,context.googleSubject,row.source_url);
   if(invalidated)sourceVersion=invalidated.updated_at;
  };
+ const draftOptions={now,allowGeneral:row.created_at>0&&row.created_at<=now-5*DAY};
+ let writing;
+ const prepare=async data=>{
+  if(!writing){writing={};if(typeof writingContextProvider==='function')try{const found=await writingContextProvider(env,context,fetcher);if(found?.profile&&typeof found.cvText==='string')writing=found;}catch{code='own_writing_context_unavailable';}}
+  return prepareMailOpportunityDraft(data,writing,draftOptions);
+ };
+ const unsuppressed=async evidence=>{
+  const emails=[...new Set(evidence.map(contact=>contact.value))];if(!emails.length)return [];
+  const suppressed=new Set((await all(db,'SELECT email FROM mail_automation_suppressions WHERE owner_id=? AND email IN (SELECT value FROM json_each(?))',context.rootUserId,JSON.stringify(emails))).map(item=>item.email));
+  return evidence.filter(contact=>!suppressed.has(contact.value));
+ };
+ const bankFallback=async (data,known)=>{
+  const match=known||await resolveOwnedMailClinicSource(db,context,data);
+  if(!match?.previouslyRead||pages.some(page=>mailEmployerPublicURL(page.finalUrl||page.url)&&hostname(page.finalUrl||page.url)===hostname(match.url)&&['root','employer','alternative_public_source'].includes(page.kind)&&!readOK(page)))return null;
+  const stored=await first(db,"SELECT id,owner_id,profile_id,url,name,status,read_at,last_success_at,result_json FROM clinic_bank_leads WHERE id=? AND owner_id=? AND profile_id='arash'",match.leadId,context.rootUserId);
+  const recovered=applyOwnedMailClinicBankProof(data,stored?[stored]:[],{rootOwnerId:context.rootUserId,now});
+  if(recovered===data)return null;
+  const contacts=await unsuppressed(recovered.research.contactEvidence),firstContact=contacts[0];if(!firstContact)return null;
+  return {...recovered,canonicalApplicationURL:null,recipient:firstContact.value,recipients:[...new Set(contacts.map(contact=>contact.value))],contactBasis:{kind:'source_published_bank_contact',sourceUrl:firstContact.sourceURL,readAt:firstContact.readAt},research:{...recovered.research,contactEvidence:contacts,applicationSource:null}};
+ };
+ const persist=async (data,draft,{reusedBank=false,hideIdentity=false}={})=>{
+  const general=draft.outreachMode==='general_enquiry',outreach=(general?assessGeneralMailOutreachEvidence:assessMailOutreachEvidence)(data,{now});
+  const reviewRequired=data.sourceReviewRequired||data.publicationClosed,restrictions=data.sourceRestrictions||[];
+  if(reviewRequired||!outreach.verified){draft.status='needs_source_review';draft.readyForReview=false;draft.missing=[...new Set([...(draft.missing||[]),...(reviewRequired?['current_source_requires_review',...restrictions.map(item=>item.code)]:[]),...(!outreach.verified?['public_employer_verification_required']:[])])];}
+  prepared=draft.readyForReview===true;publicContacts=(data.research?.contactEvidence||[]).length;
+  if((await membership(env,context.rootUserId,'arash',fetcher))?.active!==true){finalStatus='blocked';code='membership_unavailable';await finish(now+3600000);return {attempted:1,status:finalStatus,code,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,draftReady:false};}
+  const mayNotify=prepared&&!general&&publicContacts>0&&!reviewRequired&&data.notificationEligible!==false&&!data.sourceIncomplete&&!data.historyGap&&row.received_at>0&&row.received_at<=now+60000&&now-row.received_at<=14*DAY;
+  const saved=await run(db,"UPDATE private_mail_opportunities SET data_json=?,draft_json=?,fit_json=?,clinic_name=?,updated_at=?,notification_eligible=? WHERE id=? AND owner_id=? AND google_sub=? AND updated_at=? AND data_json=? AND draft_json IS ? AND source_url IS ? AND status IN ('suggested','reviewed') AND EXISTS(SELECT 1 FROM google_accounts g WHERE g.owner_id=? AND g.google_sub=? AND g.profile_id='arash' AND g.status='connected')",JSON.stringify(data),JSON.stringify(draft),JSON.stringify(data.fit||{}),hideIdentity?'':data.research.publicEmployerVerified?data.clinicName:row.clinic_name,now,mayNotify?1:0,row.id,context.userId,context.googleSubject,row.updated_at,row.data_json,row.draft_json,row.source_url,context.userId,context.googleSubject);
+  if(!saved.meta?.changes){finalStatus='deferred';code='source_changed';await finish(now+60000);return {attempted:1,status:finalStatus,code,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,draftReady:false};}
+  sourceVersion=now;finalStatus='read';
+  // Reusing a prior reading does not renew or replace its bank evidence.
+  if(!reusedBank)try{await upsertOwnedMailClinicEvidence(db,context,data,{now,opportunityId:row.id,sourceVersion});}catch{code=code||'clinic_bank_refresh_failed';}
+  const freshness=[data.research.verification?.checkedAt,...(data.research.contactEvidence||[]).map(contact=>contact.readAt)].map(timestamp).filter(Number.isFinite);
+  const nextAt=reusedBank?Math.max(now+60000,Math.min(now+DAY,...freshness.map(at=>at+MAIL_PUBLIC_EVIDENCE_MAX_AGE))):now+(prepared&&!general?7*DAY:DAY);
+  await finish(nextAt);
+  return {attempted:1,status:finalStatus,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,contacts:publicContacts,draftReady:prepared,...(code?{code}:{})};
+ };
  try{
   const hints=prioritize(mailPublicEmployerHints(candidate,now)),leadName=mailEmployerSearchName(candidate)||hints.find(item=>item.clinicName)?.clinicName||'';
   let url=mailResearchURL(row.source_url||candidate.sourceUrl),bank=null;
@@ -185,13 +224,21 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
   }
   if(!url){await search();url=hints[0]?.url||null;}
   if(!url){finalStatus='blocked';code='public_employer_source_required';await invalidateSource(code);await finish(now+DAY);return {attempted:1,status:finalStatus,code,publicRequests:0,draftReady:false};}
-  const base=hostname(url),read=async(target,kind='root')=>{
+  const read=async(target,kind='root')=>{
    const result=await pageReader({id:row.id,url:target,data:JSON.stringify({officialBases:[hostname(target)]})},fetcher,sleep,budget);
    const record={...result,url:target,readAt:new Date(now).toISOString(),kind};pages.push(record);return record;
   };
   let root=await read(url);const originalReading=root,originalUnavailable=!readOK(root),originalURL=mailResearchURL(row.source_url||candidate.sourceUrl),socialOriginal=!originalURL,switchedOriginal=Boolean(originalURL&&originalURL!==url);
   if(originalUnavailable){
    if(!bank)bank=await resolveOwnedMailClinicSource(db,context,{...candidate,clinicName:leadName});
+   // A gated board cannot answer whether a vacancy is live. A bounded first
+   // enquiry may still use the independently read, matching clinic profile.
+   const gate=reading=>['robots_blocked','access_denied'].includes(reading?.status);
+   const priorBoard=priorAttempts.get(originalURL),priorBoardOnly=!candidate.sourceUnavailable||gate(priorBoard)&&timestamp(priorBoard.readAt)>=timestamp(candidate.sourceUnavailableAt);
+   if(bank?.previouslyRead&&!switchedOriginal&&isMailEmploymentBoard(originalURL)&&gate(originalReading)&&priorBoardOnly&&!hints.some(item=>mailEmployerPublicURL(item.url))){
+    const recovered=await bankFallback({...candidate,clinicName:leadName,research:{...candidate.research,originalAdvertisement:{sourceURL:originalURL,status:originalReading.status,readAt:originalReading.readAt}}},bank);
+    if(recovered){const draft=await prepare(recovered);if(draft.readyForReview)return await persist(recovered,draft,{reusedBank:true});}
+   }
    let alternatives=prioritize([...(bank?[{url:bank.url}]:[]),...hints].filter(item=>mailResearchURL(item.url)&&item.url!==url));
    for(const alternative of alternatives)knownSourceURLs.add(alternative.url);
    if(!alternatives.length){await search();alternatives=hints.filter(item=>item.url!==url);}
@@ -228,9 +275,7 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
    if(budget.remaining<2)break;
    const reading=await read(social.url,'public_social');social.status=reading.status;social.readAt=reading.readAt;social.sourceURL=reading.finalUrl||reading.url;
   }
-  const evidence=publicEvidence(pages,officialSource,clinicName,now),allEmails=[...new Set(evidence.contacts.map(contact=>contact.value))];
-  const suppressed=allEmails.length?new Set((await all(db,'SELECT email FROM mail_automation_suppressions WHERE owner_id=? AND email IN (SELECT value FROM json_each(?))',context.rootUserId,JSON.stringify(allEmails))).map(item=>item.email)):new Set();
-  const contacts=evidence.contacts.filter(contact=>!suppressed.has(contact.value));publicContacts=contacts.length;
+  const evidence=publicEvidence(pages,officialSource,clinicName,now),contacts=await unsuppressed(evidence.contacts);
   const publishedFacts=evidence.clinicalFacts.length>0;
   const currentSource=assessMailResearchSource(headlineMatchVerified?root:{url:root.url,text:'',title:''},row,now),relatedAssessments=headlineMatchVerified?pages.filter(page=>readOK(page)&&page!==root&&mailEmployerPublicURL(page.finalUrl||page.url)&&hostname(page.finalUrl||page.url)===hostname(officialSource)).map(page=>assessMailResearchSource(page,row,now)):[];
   const priorRestrictions=Array.isArray(candidate.sourceRestrictions)?candidate.sourceRestrictions:[],restrictions=[...new Map([...priorRestrictions,...currentSource.restrictions,...relatedAssessments.flatMap(assessment=>assessment.restrictions)].map(item=>[item.code+'\n'+item.sourceURL,item])).values()].slice(0,12),reviewRequired=candidate.sourceReviewRequired===true||candidate.publicationClosed===true||restrictions.length>0;
@@ -249,22 +294,15 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
   if(rootJobPath!=='/'&&/(?:jobs?|careers?|vacanc|positions?|roles?|general.practitioner|\bgp\b)/i.test(rootJobPath.replace(/[-_/]+/g,' '))&&headlineMatchVerified&&isGPEmploymentPage(root)&&hasFreshMailPublicEmployerEvidence(updated,{now})){
    updated.canonicalApplicationURL=rootSource;updated.research.applicationSource={kind:'public_gp_position',sourceURL:rootSource,readAt:root.readAt};
   }
-  let writing={};if(typeof writingContextProvider==='function'){try{const found=await writingContextProvider(env,context,fetcher);if(found?.profile&&typeof found.cvText==='string')writing=found;}catch{code='own_writing_context_unavailable';}}
-  const draft=await prepareMailOpportunityDraft(updated,writing,{now,allowGeneral:row.created_at>0&&row.created_at<=now-5*DAY});
-  const general=draft.outreachMode==='general_enquiry',outreach=(general?assessGeneralMailOutreachEvidence:assessMailOutreachEvidence)(updated,{now});
-  if(reviewRequired||!outreach.verified){draft.status='needs_source_review';draft.readyForReview=false;draft.missing=[...new Set([...(draft.missing||[]),...(reviewRequired?['current_source_requires_review',...restrictions.map(item=>item.code)]:[]),...(!outreach.verified?['public_employer_verification_required']:[])])];}
-  prepared=draft.readyForReview===true;
-  if((await membership(env,context.rootUserId,'arash',fetcher))?.active!==true){finalStatus='blocked';code='membership_unavailable';await finish(now+3600000);return {attempted:1,status:finalStatus,code,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,draftReady:false};}
-  const allSuppressed=allEmails.length>0&&!contacts.length;
-  const mayNotify=prepared&&!general&&!allSuppressed&&!reviewRequired&&updated.notificationEligible!==false&&!updated.sourceIncomplete&&!updated.historyGap&&row.received_at>0&&row.received_at<=now+60000&&now-row.received_at<=14*DAY;
-  const saved=await run(db,"UPDATE private_mail_opportunities SET data_json=?,draft_json=?,fit_json=?,clinic_name=?,updated_at=?,notification_eligible=? WHERE id=? AND owner_id=? AND google_sub=? AND updated_at=? AND data_json=? AND draft_json IS ? AND source_url IS ? AND status IN ('suggested','reviewed') AND EXISTS(SELECT 1 FROM google_accounts g WHERE g.owner_id=? AND g.google_sub=? AND g.profile_id='arash' AND g.status='connected')",JSON.stringify(updated),JSON.stringify(draft),JSON.stringify(fit),headlineMatchRequired&&!headlineMatchVerified?'':updated.research.publicEmployerVerified?updated.clinicName:row.clinic_name,now,mayNotify?1:0,row.id,context.userId,context.googleSubject,row.updated_at,row.data_json,row.draft_json,row.source_url,context.userId,context.googleSubject);
-  if(!saved.meta?.changes){finalStatus='deferred';code='source_changed';await finish(now+60000);return {attempted:1,status:finalStatus,code,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,draftReady:false};}
-  sourceVersion=now;finalStatus='read';
-  // A bank refresh failure cannot turn a safely saved letter into a failed
-  // source reading; report it separately and retry through the existing bank.
-  try{await upsertOwnedMailClinicEvidence(db,context,updated,{now,opportunityId:row.id,sourceVersion});}catch{code=code||'clinic_bank_refresh_failed';}
-  await finish(now+(prepared&&!general?7*DAY:DAY));
-  return {attempted:1,status:finalStatus,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,contacts:publicContacts,draftReady:prepared,...(code?{code}:{})};
+  const draft=await prepare(updated);
+  if(!reviewRequired&&headlineMatchVerified&&clinicName&&(!draft.readyForReview||draft.outreachMode==='general_enquiry')&&!assessMailOutreachEvidence(updated,{now}).verified){
+   const recovered=await bankFallback(updated,bank);
+   if(recovered){
+    const replacement=await prepare(recovered);
+    if(replacement.readyForReview&&(!draft.readyForReview||replacement.outreachMode!=='general_enquiry'))return await persist(recovered,replacement,{reusedBank:true});
+   }
+  }
+  return await persist(updated,draft,{hideIdentity:headlineMatchRequired&&!headlineMatchVerified});
  }catch(error){
   finalStatus='failed';code=/^[a-z_]{3,80}$/.test(error?.code||'')?error.code:'private_research_failed';await invalidateSource(code);await finish(now+Math.min(DAY,3600000*2**Math.min(6,Number(lease.attempts)-1)));
   return {attempted:1,status:finalStatus,code,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,draftReady:false};
