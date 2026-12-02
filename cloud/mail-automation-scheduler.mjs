@@ -185,8 +185,13 @@ export async function handleMailSchedulerRequest(request,env,context){
 }
 export async function dispatchScheduledMail(env,fetcher=fetch,options={}){
  if(!enabled(env)||!env.GOOGLE_DB||!env.OPPORTUNITY_DB)return {enabled:false,attempted:0};const db=env.GOOGLE_DB,now=Date.now(),day=new Date(now).toISOString().slice(0,10);
- const expired=await all(db,"UPDATE mail_scheduled_approvals SET status='expired',reason='approval_window_expired',updated_at=? WHERE status='approved' AND expires_at<=? RETURNING id",now,now);
- for(const {id} of expired)await releasePrivateQueue(db,id).run();
+ // An elapsed approval cannot claim transport. Release its private MIME
+ // first so an interrupted cron cannot strand that clinic in the send queue.
+ await stmt(db,`DELETE FROM google_send_queue WHERE id IN (SELECT q.id FROM mail_scheduled_approvals a
+  JOIN google_send_queue q ON q.id=a.queue_id AND q.owner_id=a.owner_id||CASE WHEN a.mailbox='secondary' THEN ':secondary' ELSE '' END
+  WHERE a.status='approved' AND a.expires_at<=? AND q.status='queued' AND q.attempted_at IS NULL
+  AND json_extract(q.mail_opportunity_context,'$.scheduledOnly')=1)`,now).run();
+ await stmt(db,"UPDATE mail_scheduled_approvals SET status='expired',reason='approval_window_expired',updated_at=? WHERE status='approved' AND expires_at<=?",now,now).run();
  const row=await stmt(db,"SELECT * FROM mail_scheduled_approvals WHERE status='approved' AND send_after<=? AND expires_at>? ORDER BY send_after,created_at LIMIT 1",now,now).first();if(!row)return {enabled:true,attempted:0,...(options.reportIdle===true?{idle:true}:{})};
  const block=async reason=>{
   const update=stmt(db,"UPDATE mail_scheduled_approvals SET status='blocked',reason=?,updated_at=? WHERE id=? AND status='approved'",reason,now,row.id);

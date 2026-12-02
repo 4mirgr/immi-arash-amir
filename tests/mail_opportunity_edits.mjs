@@ -218,6 +218,12 @@ test('only the owner can cancel a scheduled general enquiry and then approve its
  const again=await f.schedule(await f.preview('direct')),rescheduled=await again.json();
  assert.equal(again.status,201,JSON.stringify(rescheduled));
  assert.notEqual(rescheduled.approval.id,scheduled.approval.id);
+ t.mock.timers.tick(2*60*60*1000);
+ assert.equal((await dispatchScheduledMail(f.env,f.fetcher)).attempted,0);
+ const expired=await (await f.send(f.id,'schedule')).json();
+ assert.equal(expired.approvals.find(item=>item.id===rescheduled.approval.id).status,'expired');
+ assert.equal(f.db.prepare('SELECT count(*) n FROM google_send_queue').get().n,0);
+ assert.equal(f.counts.sends,0);
 });
 test('a scheduled general enquiry loses permission when the source, Google sender or membership changes',async t=>{
  t.mock.timers.enable({apis:['Date'],now:Date.now()});
