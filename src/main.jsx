@@ -1,7 +1,8 @@
 import {interfaceLocale,useInterfaceLanguage} from './interface-locale.mjs';
 import {readCheckpoint,writeCheckpoint} from './workspace-checkpoint.mjs';
 import {googleAccountLabel} from './google-account-labels.mjs';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   LayoutDashboard,
   Linkedin,
@@ -44,6 +45,7 @@ import { api,storageDailyReadLimitNotice } from "./api";
 import { CVVersions, Presets } from "./workspace-tools";
 import { useGoogleConnection, GoogleConnection, GoogleInbox } from "./google-tools";
 import {ClinicCorrespondence} from "./clinic-correspondence";
+import {ManualOutreachButton,ManualOutreachProvider} from "./manual-outreach";
 import {MailOpportunities,readMailOpportunityDeepLink} from "./mail-opportunities";
 import { GoogleSendPanel } from "./google-send-panel";
 import { CalendarDriveTools } from "./calendar-drive-tools";
@@ -87,6 +89,47 @@ const nav = [
   ["automation", "اتوماسیون و AI", Command],
   ["settings", "اتصال‌ها و تنظیمات", Settings],
 ];
+const noticeError = /oauth_|خطا|ناموفق|انجام نشد|متصل نشد|could not|failed|required|unavailable|rejected/i;
+
+function WorkspaceNotice({notice,onDismiss,closeLabel,language}){
+  const [dialogSlot,setDialogSlot]=useState(null);
+  const [translateNotice,setTranslateNotice]=useState(null);
+  const noticeNode=useRef(null);
+  useEffect(()=>{
+    if(language!=="en")return;
+    let active=true;
+    import("./ui-translations.mjs").then(({translateUIString})=>{
+      if(active)setTranslateNotice(()=>translateUIString);
+    }).catch(()=>{});
+    return ()=>{active=false;};
+  },[language]);
+  useLayoutEffect(()=>{
+    const workspace=noticeNode.current?.closest(".app");
+    if(!workspace)return;
+    const slot=document.createElement("div");
+    slot.className="toast-dialog-slot";
+    const findDialog=()=>{
+      const focused=document.activeElement?.closest("dialog[open]");
+      const dialogs=workspace.querySelectorAll("dialog[open]");
+      const active=workspace.contains(focused)?focused:dialogs.item(dialogs.length-1);
+      if(active&&slot.parentElement!==active)active.prepend(slot);
+      if(!active)slot.remove();
+      setDialogSlot(active?slot:null);
+    };
+    const observer=new MutationObserver(findDialog);
+    observer.observe(workspace,{childList:true,subtree:true,attributes:true,attributeFilter:["open"]});
+    findDialog();
+    return ()=>{observer.disconnect();slot.remove();};
+  },[]);
+  const Icon=notice.error?TriangleAlert:CheckCircle2;
+  const message=(language==="en"&&translateNotice)?translateNotice(notice.message):notice.message;
+  const content=<div ref={noticeNode} className={"toast "+(notice.error?"toast-error ":"")+(dialogSlot?"toast-in-dialog":"")} role={notice.error?"alert":"status"} data-no-translate="true">
+    <Icon size={19} aria-hidden="true"/>
+    <span className="toast-message" dir="auto"><MixedText>{message}</MixedText></span>
+    <button type="button" onClick={onDismiss} aria-label={closeLabel}><X size={17} aria-hidden="true"/></button>
+  </div>;
+  return dialogSlot?createPortal(content,dialogSlot):content;
+}
 
 const fallbackStation = {
   id: "PESCI-001",
@@ -113,7 +156,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
     [query, setQuery] = useState(""),
     [state, setState] = useState("all"),
     [selected, setSelected] = useState([]),
-    [toast, setToast] = useState(""),
+    [toast, setToast] = useState(null),
     [subject, setSubject] = useState(
       "Expression of interest — Medical Practitioner",
     ),
@@ -144,10 +187,17 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
     const counts=previous.scope===mailNotificationScope?previous.counts:{};
     return counts[mailbox]===count?previous:{scope:mailNotificationScope,counts:{...counts,[mailbox]:count}};
   }),[mailNotificationScope]);
-  const notify = (t) => {
-    setToast(t);
-    setTimeout(() => setToast(""), 4500);
-  };
+  const toastScope=JSON.stringify([workspaceOwnerId||"",person]);
+  const notify=useCallback(value=>{
+    if(!value)return;
+    const message=String(value);
+    setToast({message,error:noticeError.test(message),scope:toastScope});
+  },[toastScope]);
+  useEffect(()=>{
+    if(!toast||toast.error)return;
+    const timer=setTimeout(()=>setToast(current=>current===toast?null:current),4500);
+    return ()=>clearTimeout(timer);
+  },[toast]);
   const currentPerson = useRef({ person, epoch: 0 });
   if (currentPerson.current.person !== person)
     currentPerson.current = { person, epoch: currentPerson.current.epoch + 1 };
@@ -387,6 +437,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
   ];
   return (
     <div className={"app " + (!arash ? "amir amir-workspace neon-"+AMIR_TONES[tab] : "arash-workspace neon-"+ARASH_TONES[tab])} data-section={tab}>
+      <ManualOutreachProvider key={String(workspaceOwnerId||'')+':'+person} person={person} cloud={cloud} notify={notify} onSettings={()=>setTab("settings")}>
       <aside className="sidebar">
         <a className="brand" href="#" onClick={(e) => e.preventDefault()}>
           <span className="brand-icon"><img src="/brand-aa-64.png" alt="AA" width="42" height="42" style={{borderRadius:10}}/></span>
@@ -563,6 +614,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
                   <button className="primary" onClick={() => setTab("mail")}>
                     ساخت پیش‌نویس گروهی <Mail size={15} />
                   </button>
+                  {cloud&&<ManualOutreachButton targets={clinics.filter(centre=>selected.includes(centre.id)).map(centre=>({name:label(centre),recipients:[centre.email],sourceUrl:centre.website||centre.url,purpose:'employment'}))}/>}
                   <button
                     className="text-button"
                     onClick={() => setSelected([])}
@@ -650,6 +702,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
                             <span className="status amber">نیازمند بررسی</span>
                           </td>
                           <td>
+                            {cloud&&<ManualOutreachButton name={label(c)} recipients={[c.email]} sourceUrl={c.website||c.url} purpose="employment"/>}
                             <button
                               className="icon"
                               aria-label="تهیه پیش‌نویس"
@@ -1017,15 +1070,8 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
           </footer>
         </div>
       </main>
-      {toast && (
-        <div className={"toast "+(/oauth_|خطا|ناموفق|انجام نشد|متصل نشد|failed|required|unavailable|rejected/i.test(String(toast))?"toast-error":"")} role="status">
-          {/oauth_|خطا|ناموفق|انجام نشد|متصل نشد|failed|required|unavailable|rejected/i.test(String(toast))?<TriangleAlert size={19}/>:<CheckCircle2 size={19}/>}
-          {toast}
-          <button onClick={() => setToast("")} aria-label="بستن">
-            <X size={16} />
-          </button>
-        </div>
-      )}
+      {toast?.scope===toastScope&&<WorkspaceNotice notice={toast} closeLabel={t("بستن اعلان","Dismiss notification")} language={interfaceLanguage} onDismiss={()=>setToast(null)}/>}
+      </ManualOutreachProvider>
     </div>
   );
 }

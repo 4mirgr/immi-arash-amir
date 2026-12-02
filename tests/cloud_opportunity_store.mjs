@@ -16,6 +16,15 @@ const record=(extra={})=>({externalId:'job-123',title:'Medical Registrar — Int
 const req=(path,options={})=>new Request('https://app.example'+path,options);
 const get=(env,path='/api/opportunities',context=owner)=>handleOpportunityV2Request(req(path),env,context);
 
+test('a listings database read cap reports a typed retry window',async()=>{
+ const error=Error('D1_ERROR: free tier daily row reads limit exceeded');
+ const env={OPPORTUNITY_DB:{prepare(){return {bind(){return {async all(){throw error;}};}};}}};
+ const response=await get(env),value=await response.json();
+ assert.equal(response.status,503);assert.equal(value.error,'storage_daily_read_limit');
+ assert(Number(response.headers.get('Retry-After'))>0);assert(Date.parse(value.retryAt)>Date.now());
+ assert(!('actionNotStarted' in value));
+});
+
 test('repeat publication becomes a separate edition under the same organization',async()=>{
  const {db,env}=fixture();
  assert.equal((await upsertOpportunityBatch(env.OPPORTUNITY_DB,source,[record()],time)).inserted,1);

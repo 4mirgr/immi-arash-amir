@@ -3,6 +3,8 @@ import {googleAccountLabel} from './google-account-labels.mjs';
 import React,{useEffect,useRef,useState} from 'react';
 import {api} from './api';
 import {MixedText} from './mixed-text';
+import {ManualOutreachButton} from './manual-outreach';
+import {publicContactEmails} from './manual-outreach-contacts.mjs';
 const MAIN_SITE='https://drgerami-md.ir/aus';
 const date=value=>{const parsed=new Date(value);return value&&Number.isFinite(parsed.getTime())?parsed.toLocaleString(interfaceLocale('fa-IR'),{timeZone:'Asia/Tehran'}):'زمانی ثبت نشده';};
 function pageLocation(){if(typeof window==='undefined')return {address:'',canonical:false};const {origin,pathname,hostname}=window.location;return {address:origin+pathname,canonical:hostname==='drgerami-md.ir'&&/^\/aus(?:\/|$)/.test(pathname)};}
@@ -89,7 +91,11 @@ export function OperationsPanel({person,notify=()=>{}}){
     <button className="secondary" type="button" disabled={!!sourceState?.loading} onClick={loadSources}>{sourceState?.loading?'در حال دریافت وضعیت…':'مشاهدهٔ وضعیت منابع'}</button>
     {sourceState?.error&&<p className="notice" role="alert"><MixedText>{sourceState.error}</MixedText></p>}
     {sourceState&&!sourceState.loading&&!sourceState.error&&<><p>{configured.toLocaleString(interfaceLocale('fa-IR'))} منبع برای دریافت خودکار تعریف شده؛ {successful.toLocaleString(interfaceLocale('fa-IR'))} منبع سابقهٔ دریافت موفق دارد.</p>
-     {sources.length?<ul>{sources.map(source=><li key={source.id}><strong><MixedText>{source.name||source.id}</MixedText></strong> — {sourceLabel(source)}{source.lastSuccessAt&&<small className="section-help"> آخرین موفقیت: {date(source.lastSuccessAt)}</small>}</li>)}</ul>:<p className="section-help">در این پاسخ منبعی ثبت نشده است؛ این نتیجه به معنی نبود فرصت نیست.</p>}
+     {sources.length?<ul>{sources.map(source=><li key={source.id}>
+      <strong><MixedText>{source.name||source.id}</MixedText></strong> — {sourceLabel(source)}
+      {source.lastSuccessAt&&<small className="section-help"> آخرین موفقیت: {date(source.lastSuccessAt)}</small>}
+      <ManualOutreachButton name={source.name||source.id} recipients={publicContactEmails(source)} sourceUrl={source.portalUrl||source.evidenceUrl||source.url} className="text-button"/>
+     </li>)}</ul>:<p className="section-help">در این پاسخ منبعی ثبت نشده است؛ این نتیجه به معنی نبود فرصت نیست.</p>}
     </>}
    </details>
    <details className="workspace-disclosure"><summary>اقدام‌ها و مدارک باقی‌ماندهٔ همین حساب</summary><ul>

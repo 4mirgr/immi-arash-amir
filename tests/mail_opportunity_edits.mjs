@@ -116,7 +116,10 @@ test('five-day general enquiry stays out of the ready inbox, requires real resea
  const list=async bucket=>(await handleMailOpportunitiesRequest(new Request(origin+'/api/google/mail-opportunities?bucket='+bucket),f.env,f.context())).json();
  const detail=async()=>(await handleMailOpportunitiesRequest(new Request(origin+'/api/google/mail-opportunities/'+id),f.env,f.context())).json();
  assert.deepEqual((await list('ready')).items,[]);assert.equal((await list('ready')).unreadCount,0);
- assert.deepEqual((await list('general')).items,[]);assert.equal((await detail()).bucket,'research');
+ assert.deepEqual((await list('general')).items,[]);
+ const beforeWaiting=await detail();
+ assert.equal(beforeWaiting.bucket,'research');assert.equal(beforeWaiting.canPrepare,false);
+ assert.deepEqual(beforeWaiting.manualRecipients,['manager@clinic.example.invalid']);
  f.db.prepare('UPDATE private_mail_opportunities SET created_at=? WHERE id=?').run(Date.now()-6*day,id);
  assert.deepEqual((await list('general')).items,[],'old Gmail alone is insufficient without a research attempt');
  let response=await f.send(id,'preview',{cvVersionId:cv1});assert.equal(response.status,409);
@@ -131,7 +134,7 @@ test('five-day general enquiry stays out of the ready inbox, requires real resea
  response=await f.send(id,'send',approved);assert.equal(response.status,200);assert.equal(f.counts.sends,1,'queued receipt is never dispatched again');
  response=await f.send(id,'preview',{cvVersionId:cv1});assert.equal(response.status,409);assert.equal((await response.json()).error,'mail_opportunity_already_sent');
  f.db.prepare("UPDATE private_mail_opportunities SET data_json=json_set(data_json,'$.sourceUnavailable',json('true')) WHERE id=?").run(id);
- assert.deepEqual((await list('general')).items,[]);assert.equal((await f.send(id,'send',approved)).status,409);assert.equal(f.counts.sends,1);
+ assert.deepEqual((await list('general')).items,[]);assert.deepEqual((await detail()).manualRecipients,[]);assert.equal((await f.send(id,'send',approved)).status,409);assert.equal(f.counts.sends,1);
  f.db.prepare("UPDATE private_mail_opportunities SET data_json=json_remove(data_json,'$.sourceUnavailable') WHERE id=?").run(id);
  await seedVerifiedMailOpportunity(f.db,id,{profile,cvText,cvVersionId:cv1});
  assert.deepEqual((await list('ready')).items,[]);

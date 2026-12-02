@@ -1036,30 +1036,6 @@ footer > span:last-child {
   gap: 10px;
   align-items: center;
 }
-.toast {
-  position: fixed;
-  bottom: 25px;
-  left: 25px;
-  right: auto;
-  max-width: 550px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  background: #19352c;
-  border: 1px solid #5d9a7b;
-  color: #c1f8d7;
-  padding: 17px 20px;
-  border-radius: 9px;
-  font-size: 0.75rem;
-  box-shadow: 0 10px 50px #0007;
-  z-index: 20;
-}
-.toast button {
-  border: 0;
-  background: none;
-  color: #b8dac7;
-  margin-right: 12px;
-}
 .spin {
   animation: spin 1s linear infinite;
 }
@@ -1362,14 +1338,6 @@ footer > span:last-child {
   .upgrade-banner > svg {
     display: none;
   }
-  .toast {
-    left: 12px;
-    right: 72px;
-    bottom: 15px;
-    font-size: 0.625rem;
-    padding: 13px;
-    line-height: 1.8;
-  }
   footer {
     gap: 10px;
     font-size: 0.4375rem;
@@ -1647,8 +1615,6 @@ header { min-height: 80px; height: auto; padding-block: 14px; gap: 12px; }
 :root[data-theme="light"] .count,
 :root[data-theme="light"] .view-all,
 :root[data-theme="light"] .mini-logo span { color: #175e3e; }
-:root[data-theme="light"] .toast { background: #e2f2e8; color: #194d32; border-color: #95bea6; box-shadow: 0 10px 35px #17263a26; }
-:root[data-theme="light"] .toast button { color: #194d32; }
 :root[data-theme="light"] .brand-icon { background: #d9ece2; border-color: #a3c5b4; }
 :root[data-theme="light"] .small-avatar,
 :root[data-theme="light"] .avatar { color: #1b5138; background: #c5e1d2; }
@@ -1864,8 +1830,6 @@ bdi[dir="ltr"] { direction: ltr; unicode-bidi: isolate; }
 .settings-system-services .integration { align-items: start; }
 .settings-system-services .integration>div { flex: 1; min-width: 150px; }
 .settings-system-services small { max-width: 460px; }
-.app .toast-error { color: #ffd3da; background: #431f2f; border-color: #b8667c; }
-.app .toast-error svg { color: #ff9aae; }
 
 /* Amir: specialist, research and outreach are visible routes, not a long index. */
 :is(.amir-workspace,.arash-workspace) { --accent: var(--neon,#71dbe9); background: radial-gradient(ellipse at 20% 0,rgba(96,80,180,.1),transparent 45%),radial-gradient(ellipse at 100% 30%,rgba(37,142,163,.055),transparent 40%),#090f1b; }
@@ -1894,7 +1858,6 @@ bdi[dir="ltr"] { direction: ltr; unicode-bidi: isolate; }
 :root[data-theme="light"] :is(.amir-workspace,.arash-workspace) { background: radial-gradient(ellipse at 0 0,#e9e0fa,transparent 45%),#eef4fa; }
 :root[data-theme="light"] :is(.amir-workspace,.arash-workspace) .sidebar { background: #f6faffee; }
 :root[data-theme="light"] .home-orb { color: #216a83; background: #d9edf2; }
-:root[data-theme="light"] .app .toast-error { color: #8d233d; background: #fff0f4; border-color: #c58698; }
 @media(max-width:1200px) { .amir-path-grid { grid-template-columns: 1fr; }.amir-path-grid .arash-route>p { min-height: 0; }.amir-path-grid .arash-route { display: grid; grid-template-columns: 1fr 2fr; gap: 8px 20px; }.amir-path-grid .route-top { grid-row: 1/4; align-self: center; margin: 0; flex-direction: column; gap: 13px; }.amir-path-grid .route-action { margin-top: 3px; } }
 @media(max-width:1100px) and (min-width:761px) { :is(.amir-workspace,.arash-workspace) .sidebar { width: 240px; padding-inline: 14px; }:is(.amir-workspace,.arash-workspace) main { margin-right: 240px; }.amir-navigation button span,:is(.amir-workspace,.arash-workspace) .profile>div:not(.avatar) { display: block; }.amir-navigation button { justify-content: flex-start; } }
 @media(max-width:760px) {

@@ -22,10 +22,10 @@ const text=value=>typeof value==='string'?value:'';
 function https(value){try{const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password?u.href:null;}catch{return null;}}
 const positive=signal=>signal?.status==='supported';
 
-export function assessFiveTier(source,goalMode='pesci_readiness',at=Date.now()){
+export function assessFiveTier(source,goalMode='pesci_readiness',at=Date.now(),serverAssessedFit=null){
  if(!GP_GOAL_MODES.includes(goalMode))throw new TypeError('Invalid GP goal mode');
- const item=source&&typeof source==='object'?source:{},fit=assessOpportunityFit(item,'arash');
- const signals=fit.signals,known=Object.fromEntries(['level1','img','supervision','pesci','sponsorship'].map(key=>[key,positive(signals[key])]));
+ const item=source&&typeof source==='object'?source:{},fit=serverAssessedFit||assessOpportunityFit(item,'arash');
+ const signals={...fit.signals},known=Object.fromEntries(['level1','img','supervision','pesci','sponsorship'].map(key=>[key,positive(signals[key])]));
  const title=text(item.title),roleText=[title,text(item.summary),text(item.fullText)].join('\n').slice(0,60000);
  const parts=roleText.replace(/<[^>]*>/g,' ').split(/(?<=[.!?;])\s+|\n+/).map(s=>s.trim()).filter(s=>s&&s.length<=600);
  const uncertain=/\b(?:no|not|cannot|can't|unable|without|may|might|could|subject to|if|potential(?:ly)?)\b/i;

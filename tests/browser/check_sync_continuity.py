@@ -48,16 +48,22 @@ with sync_playwright() as p:
  page.route('**/api/**',route)
  def start():
   page.goto('http://127.0.0.1:'+str(server.server_port));page.locator('.arash-opportunity-row').first.wait_for()
- start();page.locator('.arash-opportunity-toggle').first.click();page.get_by_role('region',name='پیش‌نمایش ایمیل و کاورلتر',exact=True).wait_for()
+ fail_poll=True;page.goto('http://127.0.0.1:'+str(server.server_port));notice=page.locator('.opportunity-read-error')
+ notice.get_by_text('HTTP 503',exact=True).wait_for()
+ assert 'نتیجه هنوز دریافت نشده است' in page.locator('.opportunity-results-heading').inner_text()
+ assert 'نسخهٔ قبلی' not in notice.inner_text()
+ fail_poll=False;notice.get_by_role('button',name='دریافت دوباره').click()
+ page.locator('.arash-opportunity-toggle').first.click();page.get_by_role('region',name='پیش‌نمایش ایمیل و کاورلتر',exact=True).wait_for()
  page.get_by_label('نسخهٔ رزومهٔ بستهٔ GP',exact=True).select_option(cv2);page.get_by_role('region',name='پیش‌نمایش ایمیل و کاورلتر',exact=True).wait_for();page.get_by_label('موضوع پیشنهادی نامه').select_option('1')
  page.wait_for_timeout(200)
- fail_poll=True;before=len(calls);page.clock.run_for(10050);page.wait_for_timeout(200);assert len(calls)>before
+ fail_poll=True;before=len(calls);page.clock.run_for(60050);page.wait_for_timeout(200);assert len(calls)>before
+ assert 'نسخهٔ قبلی هنوز در دسترس است' in notice.inner_text()
  assert page.locator('.arash-opportunity-inline').count()==1,'Poll failure discarded open letter'
  assert page.get_by_label('نسخهٔ رزومهٔ بستهٔ GP',exact=True).input_value()==cv2
  assert page.get_by_label('موضوع پیشنهادی نامه').input_value()=='1'
  fail_poll=False;page.evaluate('window.dispatchEvent(new Event("online"))');page.wait_for_timeout(250)
  page.get_by_label('متنِ مربوط به کلینیک و سابقهٔ همین رزومه را بررسی کردم.').check();page.get_by_role('button',name='تأیید متن و انتخاب فرستنده',exact=True).click();page.get_by_role('button',name='پیش‌نمایش نهایی ایمیل',exact=True).wait_for()
- fail_poll=True;page.clock.run_for(10050);page.wait_for_timeout(200);assert page.get_by_role('button',name='پیش‌نمایش نهایی ایمیل',exact=True).count()==1,'Poll failure discarded mail step'
+ fail_poll=True;page.clock.run_for(60050);page.wait_for_timeout(200);assert page.get_by_role('button',name='پیش‌نمایش نهایی ایمیل',exact=True).count()==1,'Poll failure discarded mail step'
  fail_poll=False;reorder=True;page.evaluate('window.dispatchEvent(new Event("online"))');page.wait_for_timeout(350)
  assert page.get_by_role('button',name='پیش‌نمایش نهایی ایمیل',exact=True).count()==1,'Successful list reordering discarded the current mail step'
  assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')

@@ -2,6 +2,8 @@ import {interfaceLocale} from './interface-locale.mjs';
 import React,{useMemo,useState} from 'react';
 import {Search,ExternalLink,Copy,MapPin} from 'lucide-react';
 import {MixedText} from './mixed-text';
+import {ManualOutreachButton} from './manual-outreach';
+import {publicContactEmails} from './manual-outreach-contacts.mjs';
 
 const STATES=[['NSW','نیو ساوت ولز','New South Wales'],['VIC','ویکتوریا','Victoria'],['QLD','کوئینزلند','Queensland'],['WA','استرالیای غربی','Western Australia'],['SA','استرالیای جنوبی','South Australia'],['TAS','تاسمانی','Tasmania'],['NT','قلمرو شمالی','Northern Territory'],['ACT','قلمرو پایتخت','Australian Capital Territory Canberra']];
 const CHANNELS={workforce:'شبکهٔ نیروی سلامت',clinic:'کلینیک و مرکز محلی',social:'شبکهٔ اجتماعی عمومی',government:'دولتی و رسمی'};
@@ -76,7 +78,10 @@ export function GPDiscovery({sources=[],notify=()=>{}}){
      <small>{source.trust==='official'?'منشأ رسمی':'منشأ غیررسمی؛ نیازمند راستی‌آزمایی'} · بازبینی: <bdi dir="ltr">{text(source.reviewedAt)||'ثبت نشده'}</bdi></small>
      {source.coverage&&<p className="muted"><MixedText>{text(source.coverage)}</MixedText></p>}
      {source.limitations&&<p className="muted"><MixedText>{Array.isArray(source.limitations)?source.limitations.filter(v=>typeof v==='string').join(' · '):text(source.limitations)}</MixedText></p>}
-     <a className="secondary link" href={safeLink(source.url)} target="_blank" rel="noreferrer">بازکردن منبع <ExternalLink size={14}/></a>
+     <div className="form-actions">
+      <a className="secondary link" href={safeLink(source.url)} target="_blank" rel="noreferrer">بازکردن منبع <ExternalLink size={14}/></a>
+      <ManualOutreachButton name={source.name} recipients={publicContactEmails(source)} sourceUrl={safeLink(source.url)} purpose={source.channel==='clinic'?'employment':'general'}/>
+     </div>
     </article>)}</div>
     {filtered.length>6&&<button type="button" className="text-button" style={{marginTop:12}} onClick={()=>setShowAll(value=>!value)}>{showAll?'نمایش کوتاه':'نمایش همهٔ منابع همین فیلتر'}</button>}
    </details>

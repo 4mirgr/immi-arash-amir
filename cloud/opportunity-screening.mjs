@@ -1,5 +1,8 @@
 // Conservative text evidence, never an eligibility or acceptance decision.
 const LABELS={sponsorship:'اسپانسرشیپ ویزای کار',img:'پذیرش پزشک بین‌المللی',supervision:'سوپرویژن برای متقاضی',pesci:'PESCI',registration:'شرط ثبت پزشکی'};
+// Every rule for a category requires one of these words. Skip the longer
+// expressions on unrelated prose while retaining the same source evidence.
+const markers={sponsorship:/sponsorship/i,img:/\bimg|\binternational/i,supervision:/supervis/i,pesci:/pesci/i,registration:/ahpra|registration|medical\s+board/i};
 const rules={
  sponsorship:{
   restricted:[/\b(?:no|without)\s+(?:visa\s+|work\s+visa\s+|employer\s+)?sponsorship\b/i,/\b(?:visa\s+|work\s+visa\s+|employer\s+)?sponsorship\s+(?:is\s+|will\s+be\s+)?(?:not\s+(?:available|provided|offered|supported)|unavailable)\b/i,/\b(?:cannot|can't|do\s+not|does\s+not|will\s+not)\s+(?:offer|provide|support)\s+(?:visa\s+|work\s+visa\s+|employer\s+)?sponsorship\b/i],
@@ -36,7 +39,7 @@ export function screenOpportunity(record,profileId){
  for(const [key,rule]of Object.entries(rules)){
   const excerpts=[];
   for(const sentence of sentences){
-   if(sentence.length>1200)continue; // Missing punctuation or broad page text stays unknown.
+   if(sentence.length>1200||!markers[key].test(sentence))continue;
    let status=null,reason=null;
    if(!(['registration','pesci'].includes(key)&&/\b(?:not\s+(?:required|mandatory|essential)|no\s+[^.!?;]{0,60}\brequired)\b/i.test(sentence))&&rule.restricted.some(re=>re.test(sentence))){status='restricted';reason=key==='registration'||key==='pesci'?'stated_requirement_or_restriction':'explicit_restriction';}
    else if(!uncertain.test(sentence)&&!unrelated.test(sentence)&&rule.supported.some(re=>re.test(sentence))){status='supported';reason='explicit_advertisement_statement';}

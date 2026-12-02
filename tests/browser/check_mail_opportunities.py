@@ -32,10 +32,11 @@ harness = """
 import React,{useState} from 'REPO/node_modules/react/index.js';
 import {createRoot} from 'REPO/node_modules/react-dom/client.js';
 import {MailOpportunities,readMailOpportunityDeepLink} from 'REPO/src/mail-opportunities.jsx';
+import {ManualOutreachProvider} from 'REPO/src/manual-outreach.jsx';
 import 'REPO/src/workspace-style.css';
 function Harness(){const[person,setPerson]=useState('arash'),[owner,setOwner]=useState('ownerA'),[focus,setFocus]=useState(()=>readMailOpportunityDeepLink(location.href));window.__owner=setOwner;window.__person=setPerson;window.__focus=setFocus;
  const primary={state:{connected:true,email:owner+'-primary@example.invalid'}},secondary={state:{connected:true,email:owner+'-secondary@example.invalid'}};
- return <div className={'app '+person+'-workspace'}><main className="main"><MailOpportunities person={person} ownerId={owner} connection={primary} secondaryConnection={secondary} focus={focus} onSettings={()=>{window.__settings=(window.__settings||0)+1;}} onUnreadCount={(count,mailbox)=>{window.__unread={count,mailbox};}}/></main></div>;
+ return <div className={'app '+person+'-workspace'}><main className="main"><ManualOutreachProvider key={owner+':'+person} person={person} cloud={true}><MailOpportunities person={person} ownerId={owner} connection={primary} secondaryConnection={secondary} focus={focus} onSettings={()=>{window.__settings=(window.__settings||0)+1;}} onUnreadCount={(count,mailbox)=>{window.__unread={count,mailbox};}}/></ManualOutreachProvider></main></div>;
 }createRoot(document.getElementById('root')).render(<Harness/>);
 """.replace("REPO", repo.as_posix())
 config = {"stdin": {"contents": harness, "resolveDir": str(repo), "sourcefile": "mail-opportunities.jsx", "loader": "jsx"}, "outfile": str(root / "app.js"), "bundle": True, "format": "esm", "external": ["/fonts/*"], "logLevel": "silent"}
@@ -150,6 +151,9 @@ def route(request):
             pending.append((request, state))
         else:
             request.fulfill(json=state)
+        return
+    if path == "/api/google/manual-outreach/options":
+        request.fulfill(json={"account":{"email":owner+"-"+mailbox+"@example.invalid","connected":True,"canSend":True},"presets":[],"cvs":[],"signature":{"name":"Synthetic Applicant"}})
         return
     if path in ["/api/drafts", "/api/google/mail/queue"]:
         request.fulfill(json=[] if path == "/api/drafts" else {"items": []})
@@ -814,9 +818,21 @@ with sync_playwright() as playwright:
     old_claim = page.locator("#mail-opportunity-" + researching)
     expect(old_claim.locator(".mail-opportunity-action-note")).to_contain_text("mail_opportunity_already_sent")
     expect(old_claim.locator(".mail-opportunity-action-note")).to_contain_text("زمان ثبت به وقت تهران")
-    expect(panel.locator(".mail-opportunities-selection, .mail-opportunity-send")).to_have_count(0)
+    expect(panel.locator(".mail-opportunity-send")).to_have_count(0)
+    old_claim.get_by_role("button", name="ارسال ایمیل", exact=True).click()
+    manual = page.get_by_role("dialog", name="نوشتن ایمیل", exact=True)
+    expect(manual.locator("input[inputmode=email]")).to_have_value("")
+    expect(manual.get_by_role("button", name="پیش‌نمایش ایمیل", exact=True)).to_be_disabled()
+    manual.get_by_role("button", name="بستن", exact=True).click()
     assert not [entry for entry in writes[before:] if researching in entry["path"]]
     auto_reply = page.locator("#mail-opportunity-" + general_pending)
+    old_claim.locator('header>input[type="checkbox"]').check()
+    auto_reply.locator('header>input[type="checkbox"]').check()
+    panel.get_by_role("button", name="ایمیل به موارد انتخاب‌شده", exact=True).click()
+    expect(manual.get_by_role("combobox", name="مرکز برای ویرایش", exact=True)).to_contain_text("Contact Pending Practice")
+    manual.get_by_role("button", name="بستن", exact=True).click()
+    expect(panel.locator(".mail-opportunity-batch")).to_have_count(0)
+    assert not [entry for entry in writes[before:] if "manual-outreach" in entry["path"]]
     auto_reply.locator(".mail-opportunity-title").click()
     expect(auto_reply.locator(".mail-opportunity-action-note")).to_contain_text("این پیام پاسخ خودکار به یک درخواست قبلی است")
     cards.first.locator(".mail-opportunity-title").click()

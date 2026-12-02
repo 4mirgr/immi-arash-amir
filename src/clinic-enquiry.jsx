@@ -19,7 +19,7 @@ export function ClinicEnquiry({person='arash',itemId,notify=()=>{}}){
  async function copy(){if(!body||!confirmed||busy||scope.current!==key)return;const expected=key;try{await navigator.clipboard.writeText(body);if(active.current&&scope.current===expected){setCopyState('متن کپی شد؛ هیچ پیامی ارسال نشد.');notify(t('متن کپی شد؛ هیچ پیامی ارسال نشد.'));}}catch{if(active.current&&scope.current===expected)setCopyState('کپی خودکار ممکن نشد؛ متن را از پیش‌نمایش انتخاب و کپی کنید.');}}
  return <details className="clinic-enquiry" data-no-translate="true"><summary><FileText size={14}/>{t('پیش‌نویس معرفی به این مرکز')}</summary><div className="clinic-enquiry-body">
   {person!=='arash'?<p>{t('پیش‌نویس فقط برای حساب آرش در دسترس است.')}</p>:<>
-   <p className="section-help">{t('این مرکز سرنخ است، نه آگهی استخدام. این ابزار فقط متن قابل بازبینی می‌سازد؛ پیام یا زمان‌بندی ایجاد نمی‌کند.')}</p>
+   <p className="section-help">{language==='en'?'Build a draft using the practice’s published information.':'با اطلاعات منتشرشدهٔ مرکز، پیش‌نویس معرفی بسازید.'}</p>
    <button className="secondary" type="button" disabled={busy} onClick={load}><RefreshCw size={14} className={busy?'spin':''}/>{t(busy?'در حال آماده‌سازی…':'آماده‌سازی پیش‌نویس')}</button>
    {error&&<p role="status" className="notice">{t(error)}</p>}
    {data&&<>
@@ -30,7 +30,6 @@ export function ClinicEnquiry({person='arash',itemId,notify=()=>{}}){
     {data.draft?.cvQuote&&<details><summary>{t('شاهد انتخاب‌شده از رزومهٔ خودتان')}</summary><blockquote data-private dir="auto">{data.draft.cvQuote}</blockquote></details>}
     {body&&<><p><strong>{t('موضوع')}: </strong><span dir="auto"><MixedText>{data.draft.subject}</MixedText></span></p><label>{t('متن پیشنهادی؛ هنوز بازبینی نشده')}<textarea className="clinic-enquiry-preview" data-private readOnly dir="ltr" rows={12} value={body}/></label><label className="checkline"><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}/>{t('متن و اطلاعات مرکز و رزومه را بررسی کرده‌ام؛ فقط می‌خواهم متن را کپی کنم.')}</label><button className="secondary" type="button" disabled={!confirmed||busy} onClick={copy}><Copy size={14}/>{t('کپی متن معرفی')}</button></>}
     {copyState&&<p role="status" className="section-help">{t(copyState)}</p>}
-    <p className="section-help">{t('این نسخه فقط آماده‌سازی است. ارسال مستقیم و پیگیری دوره‌ای مراکز بدون آگهی هنوز به مسیر جداگانهٔ تأییدشده نیاز دارد.')}</p>
    </>}
   </>}
  </div></details>;

@@ -40,7 +40,6 @@
 .app .page>.page-heading .eyebrow{font-size:.72rem;color:var(--dompet-teal)}
 .app .page :is(.section-help,.muted){color:var(--dompet-subtle)}
 .app .workspace-guidance{border-radius:17px;background:var(--dompet-soft);border-color:var(--dompet-stroke);color:var(--dompet-subtle)}
-.app .toast{max-width:calc(100vw - 28px);border-radius:16px;background:var(--dompet-card);color:var(--dompet-ink);border-color:var(--dompet-teal);box-shadow:0 12px 40px #0003}
 .access-screen{background:radial-gradient(ellipse at 12% 15%,#5bcfc51c,transparent 45%),radial-gradient(ellipse at 90% 90%,#b18ad917,transparent 45%),var(--dompet-bg);color:var(--dompet-ink)}
 .access-screen .access-card{border-radius:28px;border:1px solid var(--dompet-stroke);background:var(--dompet-card);box-shadow:0 22px 75px #0002;padding:32px;max-width:470px;color:var(--dompet-ink)}
 .access-screen .access-card p{color:var(--dompet-subtle)}

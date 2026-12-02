@@ -5,6 +5,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, RefreshCw, ClipboardCheck, GraduationCap, BookOpen, AlertCircle, Search, Filter } from 'lucide-react';
 import { api } from './api';
 import { MixedText } from './mixed-text';
+import {ManualOutreachButton} from './manual-outreach';
+import {publicContactEmails} from './manual-outreach-contacts.mjs';
 
 const list = value => Array.isArray(value) ? value : [];
 const text = value => typeof value === 'string' ? value : '';
@@ -30,8 +32,20 @@ function DetailsValue({value,depth=0}) {
   return <div style={{display:'grid',gap:'.3rem'}}>{Object.entries(value).filter(([,v])=>v!==undefined).map(([k,v])=><div key={k}><b><MixedText>{labels[k]||k}</MixedText>: </b><DetailsValue value={v} depth={depth+1}/></div>)}</div>;
 }
 function TextList({items}) {return <ul>{list(items).map((item,i)=><li key={i} style={{marginBlock:'.4rem'}}>{typeof item==='string'?<MixedText>{item}</MixedText>:<DetailsValue value={item}/>}</li>)}</ul>;}
-function Sources({urls}) {
-  return <div style={{display:'flex',flexWrap:'wrap',gap:'.65rem'}}>{list(urls).map((entry,i)=>{const raw=typeof entry==='string'?entry:entry?.url,url=safeURL(raw);if(!url)return null;return <a key={i} href={url} target="_blank" rel="noreferrer" className="secondary link" style={{overflowWrap:'anywhere',fontSize:'.85rem'}}><ExternalLink size={14} aria-hidden="true"/><MixedText>{typeof entry==='object'&&text(entry.label)||new URL(url).hostname}</MixedText></a>;})}</div>;
+function sourceContact(entry,purpose){
+  const sourceUrl=safeURL(typeof entry==='string'?entry:entry?.url);
+  if(!sourceUrl)return null;
+  return {name:text(entry?.label)||new URL(sourceUrl).hostname,recipients:publicContactEmails(entry),sourceUrl,purpose};
+}
+function Sources({urls,purpose='general'}) {
+  return <div style={{display:'grid',gap:'.65rem'}}>{list(urls).map((entry,i)=>{
+    const contact=sourceContact(entry,purpose);
+    if(!contact)return null;
+    return <div className="form-actions" key={i}>
+      <a href={contact.sourceUrl} target="_blank" rel="noreferrer" className="secondary link" style={{overflowWrap:'anywhere',fontSize:'.85rem'}}><ExternalLink size={14} aria-hidden="true"/><MixedText>{contact.name}</MixedText></a>
+      <ManualOutreachButton {...contact}/>
+    </div>;
+  })}</div>;
 }
 function FundingHighlight({funding}) {
   if(!funding)return null;
@@ -94,6 +108,7 @@ export function RoadmapPanel({person,category='pathways',notify=()=>{},cloud=tru
   },[workspace,category,profile,selected.query,selected.country,selected.status,selected.sort,updates,clock]);
   if(!allowed)return <section className="panel"><h3>{headings[category]||headings.pathways}</h3><p>این بخش برای فضای کاری فعلی در دسترس نیست.</p></section>;
   const analysis=workspace?.analysis||{};
+  const outreachPurpose=category==='study'?'research':'general';
   return <div dir="rtl" style={{display:'grid',gap:'1rem',minWidth:0}}>
     <section className="panel"><div className="section-head"><div><h3>{category==='study'?<GraduationCap size={20} aria-hidden="true"/>:category==='development'?<BookOpen size={20} aria-hidden="true"/>:<ClipboardCheck size={20} aria-hidden="true"/>} {headings[category]||headings.pathways}</h3><p className="muted">فضای مستقل {profile==='amir'?'دکتر گرامی':'دکتر انتظار'} · هر کارت را برای دیدن تحلیل و اقدام‌ها باز کنید.</p></div><button className="secondary" onClick={load} disabled={state.loading||!cloud}><RefreshCw size={15} aria-hidden="true"/>{state.loading?'در حال دریافت…':'بازخوانی'}</button></div>
       {workspace&&<p className="muted">{allItems.length.toLocaleString(interfaceLocale('fa-IR'))} مورد · {allItems.reduce((n,item)=>n+pendingCount(item),0).toLocaleString(interfaceLocale('fa-IR'))} گام باز · بررسی منابع: <time dateTime={workspace.checkedAt}>{date(workspace.checkedAt)}</time></p>}
@@ -109,22 +124,25 @@ export function RoadmapPanel({person,category='pathways',notify=()=>{},cloud=tru
       <label><span>چینش</span><select aria-label="چینش برنامه" value={selected.sort} onChange={e=>setFilter('sort',e.target.value)} style={{width:'100%'}}><option value="important">مهم‌ترین</option><option value="newest">جدیدترین</option><option value="relevant">مرتبط‌ترین با حساب من</option></select></label>
     </div><p className="muted" style={{marginBottom:0}}>{visibleItems.length.toLocaleString(interfaceLocale('fa-IR'))} از {allItems.length.toLocaleString(interfaceLocale('fa-IR'))} مورد · {sortNotes[selected.sort]}</p>{selected.status==='followup'&&<small className="muted">این فیلتر باز بودن فراخوان یا احراز شرایط شما را تضمین نمی‌کند؛ مهلت نامشخص هم قابل پیگیری است.</small>}</section>}
     {workspace&&!visibleItems.length&&!state.loading&&<section className="panel"><p className="muted">{allItems.length?'موردی با این فیلترها پیدا نشد.':'هنوز مورد بررسی‌شده‌ای برای این دسته ثبت نشده است؛ نبود نتیجه به معنی نبود فرصت نیست.'}</p>{allItems.length>0&&<button className="text-button" onClick={()=>setFilters({profile,category,query:'',country:'all',status:'all',sort:'important'})}>پاک‌کردن فیلترها</button>}</section>}
-    {visibleItems.map((item,itemIndex)=><article className="panel" key={item.id||itemIndex} style={{minWidth:0,padding:'1.1rem 1.25rem'}}>
+    {visibleItems.map((item,itemIndex)=>{
+     const contact=list(item.sourceUrls).map(entry=>sourceContact(entry,outreachPurpose)).find(Boolean);
+     return <article className="panel" key={item.id||itemIndex} style={{minWidth:0,padding:'1.1rem 1.25rem'}}>
       <div className="section-head" style={{alignItems:'start',gap:'.8rem'}}><h3 style={{margin:0,fontSize:'1.05rem',lineHeight:1.8}}><MixedText>{text(item.title)}</MixedText></h3><span className="status" style={{whiteSpace:'nowrap'}}>{countryNames[item.country]||text(item.country)}</span></div>
       <p className="muted" style={{lineHeight:1.85,marginBlock:'.7rem'}}><MixedText>{short(item.evidenceSummary)}</MixedText></p>
       <div style={{display:'flex',gap:'.6rem',flexWrap:'wrap',alignItems:'center',fontSize:'.85rem',marginBottom:'.7rem'}}><span className="status">{isClosed(item)?'بسته / مهلت‌گذشته':item.review?'بازبینی منبع لازم است':'بررسی مشروط'}</span>{deadlineValue(item)&&<span>مهلت ثبت‌شده: {date(deadlineValue(item))}</span>}{item.funding&&<span className="status"><FundingHighlight funding={item.funding}/></span>}<span className="muted">{pendingCount(item).toLocaleString(interfaceLocale('fa-IR'))} گام باز</span></div>
+      {contact&&<div className="form-actions"><ManualOutreachButton {...contact}/></div>}
       <details><summary style={{cursor:'pointer',fontWeight:600}}>بازکردن تحلیل و گام‌ها</summary><div style={{marginTop:'1rem'}}>
         <p style={{lineHeight:1.95}}><MixedText>{text(item.evidenceSummary)}</MixedText></p>
         {item.review&&<div className="notice"><DetailsValue value={item.review}/></div>}
         {item.personalAssessment&&<details style={{marginBlock:'1rem'}}><summary style={{cursor:'pointer'}}>تطبیق با پروندهٔ شما</summary><div className="notice"><DetailsValue value={item.personalAssessment}/></div></details>}
         {item.funding&&<details style={{marginBlock:'1rem'}}><summary style={{cursor:'pointer'}}>فاند و پوشش هزینه</summary><DetailsValue value={item.funding}/></details>}
         {(item.deadline||item.status)&&<details style={{marginBlock:'1rem'}}><summary style={{cursor:'pointer'}}>مهلت و وضعیت دقیق</summary><DetailsValue value={item.deadline||item.status}/></details>}
-        <details style={{marginBlock:'1rem'}}><summary style={{cursor:'pointer'}}>شرایط، محدودیت‌ها و منابع</summary><h4>شرایط مهم</h4><TextList items={item.requirements}/>{list(item.caveats).length>0&&<><h4>محدودیت‌ها</h4><TextList items={item.caveats}/></>}<p className="muted">بررسی محتوای منبع: {date(item.checkedAt||workspace.checkedAt)}</p><Sources urls={item.sourceUrls}/></details>
+        <details style={{marginBlock:'1rem'}}><summary style={{cursor:'pointer'}}>شرایط، محدودیت‌ها و منابع</summary><h4>شرایط مهم</h4><TextList items={item.requirements}/>{list(item.caveats).length>0&&<><h4>محدودیت‌ها</h4><TextList items={item.caveats}/></>}<p className="muted">بررسی محتوای منبع: {date(item.checkedAt||workspace.checkedAt)}</p><Sources urls={item.sourceUrls} purpose={outreachPurpose}/></details>
         <details style={{marginBlock:'1rem'}}><summary style={{cursor:'pointer',fontWeight:600}}>اقدام‌های من و یادداشت خصوصی ({list(item.actions).length.toLocaleString(interfaceLocale('fa-IR'))})</summary>
           {list(item.actions).map((raw,i)=>{const action=typeof raw==='string'?{id:'',text:raw,status:'todo'}:raw||{};const saved=updates[action.id]||action,id=`roadmap-${itemIndex}-${i}`,note=Object.hasOwn(noteValues,action.id)?noteValues[action.id]:text(saved.note),status=Object.hasOwn(statusLabels,saved.status)?saved.status:'todo';return <div className="step" key={action.id||i} style={{alignItems:'start',marginBlock:'.9rem'}}><span className="step-num">{i+1}</span><div style={{flex:1,minWidth:0}}><p style={{marginTop:0,lineHeight:1.85}}><MixedText>{text(action.text)||text(action.label)}</MixedText></p>{action.id&&<><div style={{display:'flex',gap:'.6rem',alignItems:'center',flexWrap:'wrap'}}><label htmlFor={id+'-status'}>وضعیت شخصی</label><select id={id+'-status'} value={status} disabled={!!pending[action.id]} onChange={e=>saveAction(action,e.target.value)} style={{width:'auto',maxWidth:'100%'}}>{Object.entries(statusLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>{saved.updatedAt&&<small className="muted">ثبت: {date(saved.updatedAt)}</small>}</div><label htmlFor={id+'-note'} style={{display:'block',marginTop:'.7rem'}}>یادداشت خصوصی این اقدام</label><textarea id={id+'-note'} maxLength={1500} rows={2} value={note} onChange={e=>noteChange(action.id,e.target.value)} style={{width:'100%',resize:'vertical'}}/><button className="text-button" disabled={!!pending[action.id]} onClick={()=>saveAction(action,status)}>{pending[action.id]?'در حال ذخیره…':'ذخیرهٔ یادداشت'}</button>{errors[action.id]&&<p role="alert" className="notice"><MixedText>{errors[action.id]}</MixedText></p>}</>}</div></div>;})}
         </details>
       </div></details>
-    </article>)}
+    </article>;})}
     {list(workspace?.sourceChecks).length>0&&<section className="panel"><details><summary style={{cursor:'pointer'}}>وضعیت پایش منابع</summary><p className="muted">دریافت خودکار جای بازبینی علمی را نمی‌گیرد.</p><div style={{display:'grid',gap:'.8rem'}}>{list(workspace.sourceChecks).map((check,i)=><div className="notice" key={check.id||i}><strong><MixedText>{text(check.title)||text(check.sourceId)||text(check.url)}</MixedText></strong><p><MixedText>{String(display(check.status)||'وضعیت ثبت نشده')}</MixedText>{check.lastSuccessAt&&<> · آخرین دریافت: {date(check.lastSuccessAt)}</>}</p>{safeURL(check.url)&&<Sources urls={[check.url]}/>}</div>)}</div></details></section>}
   </div>;
 }

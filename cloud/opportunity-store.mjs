@@ -3,6 +3,7 @@ import {assessOpportunityFit,sortOpportunityPageByFit,deriveProfileReadiness} fr
 import {gpOpportunitySignals} from './gp-opportunity-signals.mjs';
 import {screenOpportunity} from './opportunity-screening.mjs';
 import {extractClinicResearchStatements} from './clinic-research-context.mjs';
+import {storageDailyReadFailure,storageReadPause,storagePauseResponse} from './storage-read-budget.mjs';
 // Server-controlled source configurations enter here; public HTTP routes are read-only.
 const TYPES = new Set(['job', 'university', 'grant', 'funding', 'scholarship']);
 const AU_STATES = new Set(['ACT', 'NSW', 'NT', 'QLD', 'SA', 'TAS', 'VIC', 'WA', 'UNKNOWN']);
@@ -196,8 +197,14 @@ function whereFor(f,profile,now) {
   if(f.includeClosed!=='true'){clauses.push("status NOT IN ('closed','source_removed') AND (closing_at IS NULL OR closing_at>?) AND (published_at IS NULL OR published_at<=?)");args.push(now,now);}
   return {sql:'WHERE '+clauses.join(' AND '),args};
 }
-function publicItem(row,profile,ms) {
-  const item=JSON.parse(row.data),view={...item,status:statusAt({...item,status:row.status},ms),firstSeenAt:row.first_seen_at,lastSeenAt:row.last_seen_at},screening=screenOpportunity(view,profile);return {...view,match:match(view,profile),screening,gpSignals:gpOpportunitySignals(view),fit:assessOpportunityFit(view,profile,screening)};
+function editionView(row,ms) {
+ const item=JSON.parse(row.data);
+ return {...item,status:statusAt({...item,status:row.status},ms),firstSeenAt:row.first_seen_at,lastSeenAt:row.last_seen_at};
+}
+function assessEdition(view,profile,screeningText=view.fullText) {
+ const source=screeningText===view.fullText?view:{...view,fullText:screeningText};
+ const screening=screenOpportunity(source,profile);
+ return {...view,match:match(view,profile),screening,gpSignals:gpOpportunitySignals(source),fit:assessOpportunityFit(source,profile,screening)};
 }
 function evidenceUrl(value){try{const u=new URL(value);if(u.protocol!=='https:'||u.username||u.password||u.port||!u.hostname.includes('.')||/^\d+(?:\.\d+){3}$/.test(u.hostname)||u.hostname.includes(':')||/(?:^|\.)(?:local|localhost|internal)$/.test(u.hostname))return null;u.hash='';return u.href;}catch{return null;}}
 function evidenceText(value,max=700){return typeof value==='string'?value.replace(/[\x00-\x1f]/g,' ').trim().slice(0,max):'';}
@@ -206,7 +213,7 @@ function parsePageData(raw){try{const data=JSON.parse(raw);return data&&typeof d
 function validEnrichment(row,item,profile,ms){
  if(!row||row.country!==item.country||row.queue_country!==item.country||!['read','read_partial'].includes(row.queue_status)||row.queue_status!==row.content_status||row.read_at!==row.queue_read_at||row.read_at!==row.content_read_at)return null;
  const at=Date.parse(row.read_at);if(!Number.isFinite(at)||at>ms+60000)return null;
- const data=parsePageData(row.data),pageData=parsePageData(row.page_data),sourceURL=officialEvidenceUrl(data.sourceURL,row.page_url,pageData);
+ const data=row.parsedData,pageData=row.parsedPage,sourceURL=officialEvidenceUrl(data.sourceURL,row.page_url,pageData);
  if(!sourceURL||data.readAt!==row.read_at||data.country&&data.country!==item.country||data.profileId&&data.profileId!==profile)return null;
  const contacts=[];
  for(const contact of Array.isArray(data.contacts)?data.contacts:[]){
@@ -217,10 +224,10 @@ function validEnrichment(row,item,profile,ms){
   if(['website','social'].includes(contact.type)&&!evidenceUrl(value))continue;
   contacts.push({type:contact.type,value,sourceURL,quote,method:contact.method,contactRole:['application','organization_general','unknown'].includes(contact.contactRole)?contact.contactRole:'unknown',sourceRelation:'same_page',readAt:row.read_at});if(contacts.length>=24)break;
  }
- const people=[];for(const person of Array.isArray(data.people)?data.people:[]){
+ const people=[];let searchableNames;for(const person of Array.isArray(data.people)?data.people:[]){
   if(!person||!['practice_manager','recruitment_contact'].includes(person.role)||!['visible_text','visible_label','visible_person_role','visible_role_label'].includes(person.method)||person.sourceRelation&&person.sourceRelation!=='same_page'||evidenceUrl(person.sourceURL)!==sourceURL)continue;
   const name=evidenceText(person.name,150),quote=evidenceText(person.quote,700);
-  if(!name||name.length<3||!quote.includes(name)||!/[\p{L}]/u.test(name)||/[<>{}@\d]/.test(name)||typeof row.read_text!=='string'||!row.read_text.replace(/\s+/g,' ').includes(name))continue;
+  if(!name||name.length<3||!quote.includes(name)||!/[\p{L}]/u.test(name)||/[<>{}@\d]/.test(name)||typeof row.read_text!=='string'||!(searchableNames??=row.read_text.replace(/\s+/g,' ')).includes(name))continue;
   people.push({name,role:person.role,sourceURL,quote,method:person.method,sourceRelation:'same_page',readAt:row.read_at,identityStatus:'published_named_contact_not_independently_verified'});if(people.length>=10)break;
  }
  const organizations=[];for(const organization of Array.isArray(data.organizations)?data.organizations:[]){if(!organization||!['visible_label','jsonld_jobposting'].includes(organization.method)||evidenceUrl(organization.sourceURL)!==sourceURL)continue;const name=evidenceText(organization.name||organization.value,300),quote=evidenceText(organization.quote);if(!name||!quote)continue;organizations.push({name,sourceURL,quote,method:organization.method,...(evidenceUrl(organization.url)?{url:evidenceUrl(organization.url)}:{}),identityStatus:'source_statement_not_independently_verified'});if(organizations.length>=6)break;}
@@ -230,9 +237,15 @@ function validEnrichment(row,item,profile,ms){
  const ai=candidate?.model==='@cf/meta/llama-3.1-8b-instruct-fp8'&&candidate.readAt===row.read_at&&candidate.meaning==='machine_selected_verbatim_quotes_requires_review'&&Number.isFinite(Date.parse(candidate.selectedAt))&&Array.isArray(candidate.quotes)&&candidate.quotes.length>0&&candidate.quotes.length<=3&&candidate.quotes.every(quote=>typeof quote==='string'&&quote.length>=25&&quote.length<=600&&typeof row.read_text==='string'&&row.read_text.includes(quote))?{model:candidate.model,readAt:candidate.readAt,selectedAt:candidate.selectedAt,quotes:candidate.quotes,meaning:candidate.meaning}:null;
  return {sourceURL,readAt:row.read_at,contacts,people,organizations,followLinks,publicationDates,...(ai?{ai}:{}),limitations:(Array.isArray(data.limitations)?data.limitations:[]).filter(x=>typeof x==='string').slice(0,6).map(x=>x.slice(0,500)),parentPageId:data.parentPageId,parentURL:data.parentURL,parentReadAt:typeof data.parentReadAt==='string'?data.parentReadAt:null,depth:data.depth};
 }
-function contactDiscovery(item,queueStates,enrichment,ms){
- const root=queueStates.find(row=>row.url===item.url&&row.country===item.country),children=root?queueStates.filter(row=>parsePageData(row.data).parentPageId===root.id&&row.country===root.country):[];
- const related=root?[root,...children]:[],pendingPages=related.filter(row=>['pending','reading'].includes(row.status)||parsePageData(row.data).refreshRequested===true).length;
+function indexChildren(rows,parentOf){
+ const children=new Map();
+ for(const row of rows){const parent=parentOf(row);if(!parent)continue;if(!children.has(parent))children.set(parent,[]);children.get(parent).push(row);}
+ return children;
+}
+const readingKey=row=>row.country+'\0'+row.url;
+function contactDiscovery(item,rootPages,childPages,enrichment,ms){
+ const root=rootPages.get(readingKey(item)),children=root?(childPages.get(root.id)||[]).filter(row=>row.country===root.country):[];
+ const related=root?[root,...children]:[],pendingPages=related.filter(row=>['pending','reading'].includes(row.status)||row.parsedData.refreshRequested===true).length;
  const blocked=related.filter(row=>['robots_blocked','robots_unavailable','access_denied','http_rejected','fetch_failed','http_error','invalid_url','redirect_limit','reading_storage_failed'].includes(row.status)).length;
  const emailsFound=(enrichment?.contacts||[]).filter(c=>c.type==='email').length,peopleFound=(enrichment?.people||[]).length;
  const checkedAt=enrichment?.readAt||root?.read_at||null,checked=Date.parse(checkedAt),refreshDue=Number.isFinite(checked)&&ms-checked>=7*24*3600000;
@@ -242,33 +255,41 @@ function contactDiscovery(item,queueStates,enrichment,ms){
 }
 export async function enrichReadPages(db,rows,profile,ms,enabled){
  // Provider/import data can never populate this server-verified evidence field.
- const items=rows.map(row=>({...publicItem(row,profile,ms),clinicEvidence:[]}));if(!enabled||!items.length)return items;
- let queueStates=[];try{queueStates=await all(db,"SELECT id,url,country,status,read_at,data,lease_until FROM public_page_queue WHERE (url IN (SELECT value FROM json_each(?)) OR json_extract(data,'$.parentPageId') IN (SELECT id FROM public_page_queue WHERE url IN (SELECT value FROM json_each(?)))) AND (profile_scope='both' OR ?='amir') LIMIT 500",JSON.stringify(items.map(item=>item.url)),JSON.stringify(items.map(item=>item.url)),profile);}catch{/* Missing public queue has no implied running lookup. */}
- const withDiscovery=item=>({...item,contactDiscovery:contactDiscovery(item,queueStates,null,ms)});
- const readings=await all(db,"SELECT q.id AS page_id,q.url,q.country,q.status,q.read_at,c.read_at AS content_read_at,c.status AS content_status,c.text,e.analysis,e.read_at AS evidence_read_at FROM public_page_queue q JOIN public_page_content c ON c.page_id=q.id LEFT JOIN public_page_evidence e ON e.page_id=q.id AND e.profile_id=? WHERE q.url IN (SELECT value FROM json_each(?)) AND q.status IN ('read','read_partial') AND (q.profile_scope='both' OR ?='amir')",profile,JSON.stringify(items.map(item=>item.url)),profile);
+ const items=rows.map(row=>({...editionView(row,ms),clinicEvidence:[]}));if(!enabled||!items.length)return items.map(item=>assessEdition(item,profile));
+ const urls=JSON.stringify(items.map(item=>item.url));
+ let queueStates=[];try{queueStates=await all(db,"SELECT id,url,country,status,read_at,data,lease_until FROM public_page_queue WHERE (url IN (SELECT value FROM json_each(?)) OR json_extract(data,'$.parentPageId') IN (SELECT id FROM public_page_queue WHERE url IN (SELECT value FROM json_each(?)))) AND (profile_scope='both' OR ?='amir') LIMIT 500",urls,urls,profile);}catch{/* Missing public queue has no implied running lookup. */}
+ for(const row of queueStates)row.parsedData=parsePageData(row.data);
+ const rootPages=new Map(queueStates.map(row=>[readingKey(row),row])),childPages=indexChildren(queueStates,row=>row.parsedData.parentPageId);
+ const discovery=(item,enrichment)=>contactDiscovery(item,rootPages,childPages,enrichment,ms);
+ const withDiscovery=item=>({...assessEdition(item,profile),contactDiscovery:discovery(item,null)});
+ const readings=await all(db,"SELECT q.id AS page_id,q.url,q.country,q.status,q.read_at,c.read_at AS content_read_at,c.status AS content_status,c.text,e.analysis,e.read_at AS evidence_read_at FROM public_page_queue q JOIN public_page_content c ON c.page_id=q.id LEFT JOIN public_page_evidence e ON e.page_id=q.id AND e.profile_id=? WHERE q.url IN (SELECT value FROM json_each(?)) AND q.status IN ('read','read_partial') AND (q.profile_scope='both' OR ?='amir')",profile,urls,profile);
  if(!readings.length)return items.map(withDiscovery);
- let enrichments=[];try{enrichments=await all(db,"SELECT x.page_id,x.read_at,x.country,x.data,q.url AS page_url,q.country AS queue_country,q.profile_scope,q.status AS queue_status,q.read_at AS queue_read_at,q.data AS page_data,c.read_at AS content_read_at,c.status AS content_status,c.text AS read_text FROM public_page_enrichment x JOIN public_page_queue q ON q.id=x.page_id JOIN public_page_content c ON c.page_id=x.page_id WHERE (x.page_id IN (SELECT value FROM json_each(?)) OR CASE WHEN json_valid(x.data) THEN json_extract(x.data,'$.parentPageId') END IN (SELECT value FROM json_each(?))) AND (q.profile_scope='both' OR ?='amir') LIMIT 500",JSON.stringify(readings.map(row=>row.page_id)),JSON.stringify(readings.map(row=>row.page_id)),profile);}catch{/* Optional extraction migration/failure never fabricates contact evidence or hides a valid listing. */}
+ const readIds=JSON.stringify(readings.map(row=>row.page_id));
+ let enrichments=[];try{enrichments=await all(db,"SELECT x.page_id,x.read_at,x.country,x.data,q.url AS page_url,q.country AS queue_country,q.profile_scope,q.status AS queue_status,q.read_at AS queue_read_at,q.data AS page_data,c.read_at AS content_read_at,c.status AS content_status,c.text AS read_text FROM public_page_enrichment x JOIN public_page_queue q ON q.id=x.page_id JOIN public_page_content c ON c.page_id=x.page_id WHERE (x.page_id IN (SELECT value FROM json_each(?)) OR CASE WHEN json_valid(x.data) THEN json_extract(x.data,'$.parentPageId') END IN (SELECT value FROM json_each(?))) AND (q.profile_scope='both' OR ?='amir') LIMIT 500",readIds,readIds,profile);}catch{/* Optional extraction migration/failure never fabricates contact evidence or hides a valid listing. */}
+ for(const row of enrichments){row.parsedData=parsePageData(row.data);row.parsedPage=parsePageData(row.page_data);}
+ const readByUrl=new Map(readings.map(row=>[readingKey(row),row]));
+ const enrichByPage=new Map(enrichments.map(row=>[row.page_id,row])),linkedByPage=indexChildren(enrichments,row=>row.parsedData.parentPageId);
 
  // A current URL can be reused by a later publication. Do not rewrite an older edition
  // with content fetched after its successor was first seen, including equal-time imports.
  const boundaries=await all(db,"SELECT current.id,(SELECT min(next.first_seen_at) FROM opportunity_editions next WHERE next.source_id=current.source_id AND next.external_id=current.external_id AND (next.first_seen_at>current.first_seen_at OR (next.first_seen_at=current.first_seen_at AND next.rowid>current.rowid))) AS next_first_seen FROM opportunity_editions current WHERE current.id IN (SELECT value FROM json_each(?))",JSON.stringify(items.map(item=>item.id)));
  const nextById=new Map(boundaries.map(row=>[row.id,row.next_first_seen]));
  return items.map(item=>{
-  const read=readings.find(r=>r.url===item.url&&r.country===item.country);if(!read)return withDiscovery(item);
+  const read=readByUrl.get(readingKey(item));if(!read)return withDiscovery(item);
   const readTime=Date.parse(read.read_at),firstSeen=Date.parse(item.firstSeenAt),nextSeen=Date.parse(nextById.get(item.id));
   if(!Number.isFinite(readTime)||!Number.isFinite(firstSeen)||readTime>ms+60000)return {...withDiscovery(item),reading:{status:'invalid_reading_timestamp',readAt:null}};
   if(read.read_at!==read.content_read_at||read.status!==read.content_status||typeof read.text!=='string')return {...withDiscovery(item),reading:{status:'content_receipt_mismatch',readAt:read.read_at}};
   if(readTime<firstSeen){const visible=withDiscovery(item);return {...visible,contactDiscovery:{...visible.contactDiscovery,status:'historical_edition',editionStatus:'before_current_edition',checkedAt:read.read_at},reading:{status:'before_current_edition',readAt:read.read_at}};}
   if(Number.isFinite(nextSeen)&&readTime>=nextSeen){const visible=withDiscovery(item);return {...visible,contactDiscovery:{...visible.contactDiscovery,status:'historical_edition',editionStatus:'after_current_edition',checkedAt:read.read_at},reading:{status:'after_current_edition',readAt:read.read_at,editionChangedAt:nextById.get(item.id)}};}
   let analysis=null;if(read.analysis&&read.evidence_read_at===read.read_at){try{analysis=JSON.parse(read.analysis);}catch{/* Content remains usable; stale/broken evidence never breaks the opportunity list. */}}
-  const body={...item,fullText:read.text.slice(0,20000)},screening=screenOpportunity({...item,fullText:read.text},profile);
-  const directRow=enrichments.find(row=>row.page_id===read.page_id),direct=directRow?validEnrichment(directRow,item,profile,ms):null;
+  const body=assessEdition({...item,fullText:read.text.slice(0,20000)},profile,read.text);
+  const directRow=enrichByPage.get(read.page_id),direct=directRow?validEnrichment(directRow,item,profile,ms):null;
   let enrichment=null;const clinicEvidence=[];
   if(direct){
-   const linked=[],linkedPeople=[];for(const row of enrichments){
+   const linked=[],linkedPeople=[];for(const row of linkedByPage.get(read.page_id)||[]){
     if(row.page_id===read.page_id)continue;
-    const child=validEnrichment(row,item,profile,ms),childPageData=parsePageData(row.page_data);
-    if(!child||child.parentPageId!==read.page_id||child.parentURL&&![item.url,direct.sourceURL].includes(evidenceUrl(child.parentURL))||child.depth!==1||!officialEvidenceUrl(child.sourceURL,direct.sourceURL,parsePageData(directRow.page_data)))continue;
+    const child=validEnrichment(row,item,profile,ms),childPageData=row.parsedPage;
+    if(!child||child.parentPageId!==read.page_id||child.parentURL&&![item.url,direct.sourceURL].includes(evidenceUrl(child.parentURL))||child.depth!==1||!officialEvidenceUrl(child.sourceURL,direct.sourceURL,directRow.parsedPage))continue;
     const childAt=Date.parse(child.readAt);if(childAt<firstSeen||Number.isFinite(nextSeen)&&childAt>=nextSeen)continue;
     // Versioned relationships must match the current parent. Legacy contact
     // receipts remain compatible; legacy child text needs explicit fresh proof.
@@ -287,7 +308,7 @@ export async function enrichReadPages(db,rows,profile,ms,enabled){
    const people=[...new Map([...direct.people,...linkedPeople].map(person=>[JSON.stringify([person.name,person.role,person.sourceURL]),person])).values()].slice(0,20);
    enrichment={...direct,contacts,people,limitations:[...direct.limitations,'Contact evidence is public source wording, not a verified recipient or organization identity. Linked-page contacts keep their own source and are not advertisement recipients.']};
   }
-  return {...body,clinicEvidence,contactDiscovery:contactDiscovery(item,queueStates,enrichment,ms),screening,gpSignals:gpOpportunitySignals({...item,fullText:read.text}),fit:assessOpportunityFit({...item,fullText:read.text},profile,screening),...(enrichment?{enrichment,contactEvidence:enrichment.contacts,namedContactEvidence:enrichment.people}:{}),reading:{pageId:read.page_id,status:read.status,readAt:read.read_at,partialReading:read.status==='read_partial',textTruncatedForDisplay:read.text.length>20000,...(enrichment?{enrichment}:{}),summary:typeof analysis?.summary==='string'?analysis.summary.slice(0,1800):'',category:['call','admission','funding','career','development','guidance','navigation','unrelated'].includes(analysis?.category)?analysis.category:null,eligibility:'not_assessed'}};
+  return {...body,clinicEvidence,contactDiscovery:discovery(item,enrichment),...(enrichment?{enrichment,contactEvidence:enrichment.contacts,namedContactEvidence:enrichment.people}:{}),reading:{pageId:read.page_id,status:read.status,readAt:read.read_at,partialReading:read.status==='read_partial',textTruncatedForDisplay:read.text.length>20000,...(enrichment?{enrichment}:{}),summary:typeof analysis?.summary==='string'?analysis.summary.slice(0,1800):'',category:['call','admission','funding','career','development','guidance','navigation','unrelated'].includes(analysis?.category)?analysis.category:null,eligibility:'not_assessed'}};
  });
 }
 async function ownProfileReadiness(items,profile,context){
@@ -296,10 +317,11 @@ async function ownProfileReadiness(items,profile,context){
  const profileReadiness=deriveProfileReadiness(data,profile);
  return items.map(item=>({...item,fit:{...item.fit,profileReadiness}}));
 }
-async function gpApplicationPriority(items,env,context,profile){
+async function gpApplicationPriority(items,env,context,profile,ms){
  if(profile!=='arash')return {items,goalMode:null};
  const goalMode=await readGpGoalMode(env,context);
- return {items:items.map(item=>({...item,gpApplicationPriority:assessFiveTier(item,goalMode)})),goalMode};
+ // The trimmed display text in a large reading differs from its wider screening input.
+ return {items:items.map(item=>({...item,gpApplicationPriority:assessFiveTier(item,goalMode,ms,item.reading?.textTruncatedForDisplay?null:item.fit)})),goalMode};
 }
 function sortGpApplicationPage(items){return items.map((item,index)=>({item,index})).sort((a,b)=>(b.item.gpApplicationPriority?.tier||0)-(a.item.gpApplicationPriority?.tier||0)||(b.item.gpApplicationPriority?.priorityWeight||0)-(a.item.gpApplicationPriority?.priorityWeight||0)||a.index-b.index).map(row=>row.item);}
 export async function handleOpportunityV2Request(request,env,context) {
@@ -319,7 +341,7 @@ export async function handleOpportunityV2Request(request,env,context) {
       const where=whereFor({...f,organizationId:org.id,includeClosed:'true'},profile,now.iso);
       const rows=await all(db,'SELECT * FROM opportunity_editions '+where.sql+' ORDER BY published_at DESC,first_seen_at DESC,id LIMIT ? OFFSET ?',...where.args,f.limit,f.offset);
       const count=await stmt(db,'SELECT count(*) AS n FROM opportunity_editions '+where.sql,...where.args).first();
-      const result=await gpApplicationPriority(await ownProfileReadiness(await enrichReadPages(db,rows,profile,now.ms,env.PUBLIC_PAGE_READING_ENABLED==='true'),profile,context),env,context,profile);
+      const result=await gpApplicationPriority(await ownProfileReadiness(await enrichReadPages(db,rows,profile,now.ms,env.PUBLIC_PAGE_READING_ENABLED==='true'),profile,context),env,context,profile,now.ms);
       return json({organization:JSON.parse(org.data),opportunities:result.items,...(profile==='arash'?{goalMode:result.goalMode}:{}),total:count.n,limit:f.limit,offset:f.offset});
     }
     const where=whereFor(f,profile,now.iso);
@@ -329,7 +351,7 @@ export async function handleOpportunityV2Request(request,env,context) {
     }
     const rows=await all(db,'SELECT * FROM opportunity_editions '+where.sql+(['newest','fit'].includes(f.sort)?' ORDER BY first_seen_at DESC,published_at DESC,id':' ORDER BY closing_at IS NULL,closing_at,published_at DESC,id')+' LIMIT ? OFFSET ?',...where.args,f.limit,f.offset);
     const count=await stmt(db,'SELECT count(*) AS n FROM opportunity_editions '+where.sql,...where.args).first();
-    const result=await gpApplicationPriority(await ownProfileReadiness(await enrichReadPages(db,rows,profile,now.ms,env.PUBLIC_PAGE_READING_ENABLED==='true'),profile,context),env,context,profile);
+    const result=await gpApplicationPriority(await ownProfileReadiness(await enrichReadPages(db,rows,profile,now.ms,env.PUBLIC_PAGE_READING_ENABLED==='true'),profile,context),env,context,profile,now.ms);
     return json({opportunities:f.sort==='fit'?(profile==='arash'?sortGpApplicationPage(result.items):sortOpportunityPageByFit(result.items)):result.items,...(profile==='arash'?{goalMode:result.goalMode}:{}),rankingScope:f.sort==='fit'?'current_page_evidence_priority':null,total:count.n,limit:f.limit,offset:f.offset,sourceCoverage:'configured_sources_only',scope:{country:f.country,trust:f.trust,types:f.types,italyAllowed:profile==='amir'}});
-  } catch(error) {return json({error:error instanceof OpportunityStoreError?error.code:'opportunity_request_failed'},error instanceof OpportunityStoreError?error.status:500);}
+  } catch(error) {if(storageDailyReadFailure(error))return storagePauseResponse(storageReadPause(env,{failure:true}));return json({error:error instanceof OpportunityStoreError?error.code:'opportunity_request_failed'},error instanceof OpportunityStoreError?error.status:500);}
 }

@@ -1,12 +1,12 @@
 /* Original component skin informed by the supplied Dompet reference.
    No vendor scripts, template data, icon packs or third-party fonts are imported. */
 .app {
-  --dompet-card: #152233;
-  --dompet-soft: #192a3d;
-  --dompet-input: #111e2e;
-  --dompet-stroke: #2b3c50;
+  --dompet-card: #18263a;
+  --dompet-soft: #203147;
+  --dompet-input: #101b2c;
+  --dompet-stroke: #3a4d66;
   --dompet-ink: #edf4fb;
-  --dompet-subtle: #a6b6c8;
+  --dompet-subtle: #b1c2d6;
   --dompet-teal: #5bcfc5;
   --dompet-shadow: 0 8px 25px #030a1424;
 }
@@ -146,6 +146,49 @@
 .app .google-compose .form-actions,
 .app .opportunity-mail-actions,
 .app .opportunity-mail-send-actions { gap: 12px; }
+
+/* Keep the input, result and correspondence surfaces recognisable at a glance. */
+:root:not([data-theme="light"]) .app .opportunity-workspace .opportunity-control-panel,
+:root:not([data-theme="light"]) .app .inbox-workspace .inbox-control-panel {
+  border-color: #486786;
+  background: #1c3048;
+}
+:root:not([data-theme="light"]) .app .opportunity-workspace .opportunity-control-panel > .arash-fold {
+  background: var(--dompet-input);
+}
+:root:not([data-theme="light"]) .app :is(.arash-opportunity-row,.opportunity-result-card) {
+  border-inline-start: 3px solid #548fb2;
+  background: var(--dompet-card);
+}
+:root:not([data-theme="light"]) .app .arash-opportunity-row.is-open { border-inline-start-color: var(--dompet-teal); }
+:root:not([data-theme="light"]) .app .arash-opportunity-inline { border-block-start-color: #4a637c; }
+:root:not([data-theme="light"]) .app :is(.clinic-bank-items article,.periodic-outreach-items article) {
+  border-inline-start: 3px solid #967ec7;
+  background: #252841;
+}
+:root:not([data-theme="light"]) .app .page :is(.mail-opportunities-controls,.clinic-correspondence-controls) {
+  border: 1px solid #486786;
+  border-radius: 15px;
+  background: #1c3048;
+  padding: 12px 14px;
+}
+:root:not([data-theme="light"]) .app .page .clinic-conversation {
+  border-inline-start: 3px solid #639fa9;
+  background: #1c2c41;
+}
+:root:not([data-theme="light"]) .app .page .mail-opportunity {
+  border-inline-start: 3px solid #5f9a8d;
+  background: #1b2b40;
+}
+:root:not([data-theme="light"]) .app .page .mail-opportunity-highlight { border-inline-start-color: #40dcac; }
+.app .page :is(.opportunity-workspace,.clinic-correspondence,.mail-opportunities) .section-help {
+  max-inline-size: 75ch;
+  line-height: 1.75;
+}
+.app .page :is(.opportunity-workspace .section-head h3,.clinic-correspondence-heading h3,.mail-opportunities-heading h3) > svg {
+  color: var(--dompet-teal);
+  flex-shrink: 0;
+}
 @media(max-width:640px) {
   .app .panel { padding: 17px; border-radius: 19px; }
   .app .panel .panel { padding: 13px; border-radius: 15px; }

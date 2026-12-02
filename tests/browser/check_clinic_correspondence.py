@@ -24,11 +24,12 @@ harness = """
 import React,{useState} from 'REPO/node_modules/react/index.js';
 import {createRoot} from 'REPO/node_modules/react-dom/client.js';
 import {ClinicCorrespondence} from 'REPO/src/clinic-correspondence.jsx';
+import {ManualOutreachProvider} from 'REPO/src/manual-outreach.jsx';
 import 'REPO/src/workspace-style.css';
 window.__cacheReads=0;const originalFetch=window.fetch;window.fetch=(...args)=>{if(String(args[0]).includes('clinic-correspondence?'))window.__cacheReads++;return originalFetch(...args);};
 function Harness(){const[person,setPerson]=useState('arash'),[draft,setDraft]=useState(null),[reply,setReply]=useState(null),[connectionState,setConnectionState]=useState({connected:true});window.__owner=setPerson;window.__connection=setConnectionState;
  const connection={state:{capabilities:{gmailSend:true},...connectionState,email:person+'@example.invalid'}},secondaryConnection={state:{connected:true,capabilities:{gmailSend:true},email:person+'2@example.invalid'}};
- return <div className={'app '+person+'-workspace'}><main className="main"><ClinicCorrespondence person={person} ownerId={person+'-synthetic-owner'} connection={connection} secondaryConnection={secondaryConnection} onSettings={()=>{window.__settings=(window.__settings||0)+1;}} onReply={setReply} onPrepare={setDraft} notify={()=>{}}/><output data-draft>{draft?JSON.stringify(draft):''}</output><output data-reply>{reply?JSON.stringify(reply):''}</output></main></div>;
+ return <div className={'app '+person+'-workspace'}><main className="main"><ManualOutreachProvider person={person} cloud={true}><ClinicCorrespondence person={person} ownerId={person+'-synthetic-owner'} connection={connection} secondaryConnection={secondaryConnection} onSettings={()=>{window.__settings=(window.__settings||0)+1;}} onReply={setReply} onPrepare={setDraft} notify={()=>{}}/></ManualOutreachProvider><output data-draft>{draft?JSON.stringify(draft):''}</output><output data-reply>{reply?JSON.stringify(reply):''}</output></main></div>;
 }createRoot(document.getElementById('root')).render(<Harness/>);
 """.replace("REPO", repo.as_posix())
 build = {"stdin": {"contents": harness, "resolveDir": str(repo), "sourcefile": "clinic-correspondence.jsx", "loader": "jsx"}, "outfile": str(root / "app.js"), "bundle": True, "format": "esm", "external": ["/fonts/*"], "logLevel": "silent"}
@@ -59,6 +60,9 @@ def route(request):
     query = parse_qs(parsed.query)
     person, mailbox = query.get("profile", ["arash"])[0], query.get("mailbox", ["primary"])[0]
     sender = person + ("2" if mailbox == "secondary" else "") + "@example.invalid"
+    if parsed.path == "/api/google/manual-outreach/options":
+        request.fulfill(json={"account":{"email":sender,"connected":True,"canSend":True},"presets":[],"cvs":[],"signature":{"name":"Synthetic Applicant"}})
+        return
     if parsed.path == "/api/cv/versions":
         request.fulfill(json=[{"id": own_cv, "name": "Synthetic approved CV", "version": 1, "profileId": person, "userId": person+"-synthetic-owner", "isDefault": True}, {"id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "name": "Foreign CV", "profileId": "amir", "userId": "other"}])
         return
@@ -79,6 +83,7 @@ def route(request):
                 {**reply, "id": "ack", "threadId": "ack", "clinicLabel": "Acknowledging clinic", "status": "acknowledgement"},
                 {**reply, "id": "leave", "threadId": "leave", "clinicLabel": "Out of office clinic", "status": "out_of_office"},
                 {**reply, "id": "declined", "threadId": "declined", "clinicLabel": "Declining clinic", "status": "rejected", "contactStop": "rejected"},
+                {**reply, "id": "stopped", "threadId": "stopped", "clinicLabel": "Do-not-contact clinic", "status": "do_not_contact", "contactStop": "do_not_contact"},
             ])
         if scenario in ["archive_gap", "unreadable_only", "full_complete", "inconsistent_complete"]:
             data["coverage"]["reader"].update({"archiveComplete": True, "backfillComplete": True, "pendingMessageCount": 0, "pendingThreadMessageCount": 0, "historyPendingCount": 0, "historyCaughtUp": True})
@@ -192,6 +197,11 @@ with sync_playwright() as playwright:
     expect(replied.get_by_role("button", name="آماده‌کردن پیگیری برای بازبینی", exact=True)).to_have_count(0)
     replied.get_by_role("button", name="نوشتن پاسخ در همین رشته", exact=True).click()
     expect(page.locator("[data-reply]")).to_contain_text('"id":"messageReceived"')
+    replied.get_by_role("button", name="ایمیل تازه به مرکز", exact=True).click()
+    manual = page.get_by_role("dialog", name="نوشتن ایمیل", exact=True)
+    expect(manual.locator("input[inputmode=email]")).to_have_value("arash-clinic@example.invalid")
+    manual.get_by_role("button", name="بستن", exact=True).click()
+    assert not [entry for entry in writes if "manual-outreach" in entry[0]]
 
     scenario = "failure"
     panel.get_by_role("button", name="خواندن و ادامهٔ بررسی Gmail", exact=True).click()
@@ -310,14 +320,18 @@ with sync_playwright() as playwright:
     assert not page.evaluate("document.documentElement.scrollWidth>innerWidth"), "Mobile overflow"
     scenario = "statuses"
     panel.get_by_role("button", name="Read and continue the Gmail review", exact=True).click()
-    expect(cards).to_have_count(6)
+    expect(cards).to_have_count(7)
     english_filters = panel.get_by_role("combobox", name="Show conversations", exact=True)
-    for selected_filter, counts in [("waiting", 2), ("due", 1), ("reply", 1), ("automatic", 2), ("closed", 1)]:
+    for selected_filter, counts in [("waiting", 2), ("due", 1), ("reply", 1), ("automatic", 2), ("closed", 2)]:
         english_filters.select_option(selected_filter)
         expect(cards).to_have_count(counts)
         if selected_filter in ["automatic", "closed"]:
             cards.first.locator("summary").click()
             expect(cards.first.get_by_role("button", name="Prepare a follow-up for review", exact=True)).to_have_count(0)
+    stopped=cards.filter(has_text="Do-not-contact clinic")
+    if stopped.get_attribute("open") is None:
+        stopped.locator("summary").click()
+    expect(stopped.get_by_role("button", name="New email to this centre", exact=True)).to_have_count(0)
     assert len([entry for entry in writes if entry[0].endswith("/dispatch")]) == 1, writes
     assert not errors, errors
     browser.close()

@@ -1,7 +1,7 @@
 """Optional real-component regression: python tests/browser/check_bulk_opportunity_mail.py.
 Requires Playwright Python + Chromium; all API/provider calls are synthetic.
 """
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from http.server import ThreadingHTTPServer,SimpleHTTPRequestHandler
 from functools import partial
 from urllib.parse import urlparse,parse_qs
@@ -10,7 +10,7 @@ from pathlib import Path
 repo=Path(__file__).resolve().parents[2]
 work=tempfile.TemporaryDirectory();root=Path(work.name)
 (root/'index.html').write_text('<div id="root"></div><script type="module" src="/app.js"></script><link rel="stylesheet" href="/app.css">')
-(root/'harness.jsx').write_text('import React,{useState} from '+json.dumps(str(repo/'node_modules/react/index.js'))+';import {createRoot} from '+json.dumps(str(repo/'node_modules/react-dom/client.js'))+';import {JobOpportunitiesPanel} from '+json.dumps(str(repo/'src/job-opportunities-panel.jsx'))+';import '+json.dumps(str(repo/'src/style.css'))+';function App(){const[person,setPerson]=useState("arash");window.__setOwner=setPerson;return <div className="app arash-workspace"><main className="main"><JobOpportunitiesPanel key={person} person={person} workspaceOwnerId={person==="arash"?"11111111-1111-4111-8111-111111111111":"22222222-2222-4222-8222-222222222222"} notify={()=>{}} onOpenSettings={()=>{}}/></main></div>};createRoot(document.getElementById("root")).render(<App/>);')
+(root/'harness.jsx').write_text('import React,{useState} from '+json.dumps(str(repo/'node_modules/react/index.js'))+';import {createRoot} from '+json.dumps(str(repo/'node_modules/react-dom/client.js'))+';import {JobOpportunitiesPanel} from '+json.dumps(str(repo/'src/job-opportunities-panel.jsx'))+';import {ManualOutreachProvider} from '+json.dumps(str(repo/'src/manual-outreach.jsx'))+';import '+json.dumps(str(repo/'src/style.css'))+';function App(){const[person,setPerson]=useState("arash");window.__setOwner=setPerson;return <div className="app arash-workspace"><ManualOutreachProvider key={person} person={person} cloud><main className="main"><JobOpportunitiesPanel key={person} person={person} workspaceOwnerId={person==="arash"?"11111111-1111-4111-8111-111111111111":"22222222-2222-4222-8222-222222222222"} notify={()=>{}} onOpenSettings={()=>{}}/></main></ManualOutreachProvider></div>};createRoot(document.getElementById("root")).render(<App/>);')
 subprocess.run(['node','--input-type=module','-e','import {build} from "esbuild";await build('+json.dumps({'entryPoints':[str(root/'harness.jsx')],'outfile':str(root/'app.js'),'bundle':True,'format':'esm','external':['/fonts/*'],'logLevel':'silent'})+');'],cwd=repo,check=True)
 shutil.copytree(repo/'public/fonts',root/'fonts')
 server=ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,directory=str(root)));threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -35,6 +35,8 @@ with sync_playwright() as p:
   elif '/package' in path:
    id=path.split('/')[-2];clinic_name='Synthetic Coastal Practice' if id=='opp_'+'a'*32 else 'Synthetic Rural Clinic';current_body=body.replace('Synthetic Coastal Practice',clinic_name);current_quote=clinic.replace('Synthetic clinic',clinic_name);chosen=payload.get('cvVersionId',q.get('cvVersionId',[cv])[0]);data={'profileId':owner,'opportunityId':id,'cvVersionId':chosen,'variant':'B','recommendedVariant':'B','templateName':'GP B — Independent practice enquiry','subjects':[clinic_name+' — enquiry','Synthetic subject two','Synthetic subject three'],'body':current_body if method=='POST' else '{{clinicEvidence}} {{cvEvidence}}','previewBody':current_body,'previewStatus':'unreviewed_suggestion','paragraphs':{},'dossier':{'name':{'value':'Synthetic Coastal Practice','status':'source_statement','sourceUrl':'https://example.invalid/job/a'}},'recipients':['clinic@example.invalid'],'readyForReview':method=='POST','missingFields':[] if method=='POST' else ['clinic_quote_required','cv_quote_required','cv_confirmation_required'],'writingStatus':{'issues':[{'code':'synthetic_conflict','message':'Synthetic review note: confirm dates.'}]},'clinicEvidenceCandidates':[{'text':current_quote,'sourceUrl':'https://example.invalid/job/a'}],'cvEvidenceCandidates':[{'text':strength,'source':'own_cv_self_reported'}],'suggestedSelection':{'clinicQuote':current_quote,'cvQuote':strength},'provenance':[],'registrationCautions':[],'contactDiscovery':{'status':'found'},'namedContactCandidates':[]}
   elif path=='/api/google/status':data={'configured':True,'connected':True,'email':owner+('2' if q.get('mailbox')==['secondary'] else '')+'@example.invalid','capabilities':{'gmailSend':True}}
+  elif path=='/api/google/manual-outreach/options':
+   data={'account':{'connected':True,'canSend':True,'email':owner+'@example.invalid'},'cvs':[{'id':cv,'name':'Synthetic Current CV','isDefault':True}],'presets':[],'signature':{'name':'Synthetic Doctor'}}
   elif path.endswith('/mail/preview'):
    oid=path.split('/')[-3];recipient=payload['recipient'];clinic_name='Synthetic Coastal Practice' if oid=='opp_'+'a'*32 else 'Synthetic Rural Clinic';subject=clinic_name+' — enquiry';assert payload['application']['clinicQuote']==clinic.replace('Synthetic clinic',clinic_name);data={'sender':owner+'@example.invalid','recipients':[{'recipient':recipient,'attachmentName':'Dr Arash Entezar – CV.pdf','subject':subject,'cvVersionId':payload['cvVersionId'],'status':'preview','existingId':None}],'mailbox':payload['mailbox'],'opportunityId':oid,'presetId':payload['presetId'],'cvVersionId':payload['cvVersionId'],'reviewHash':'synthetic-review-'+recipient,'message':{'subject':subject,'body':'Dear Practice Manager,\n\nI have attached my CV and cover letter for '+clinic_name+'.\n\nSynthetic Applicant'},'coverLetter':body.replace('Synthetic Coastal Practice',clinic_name),'attachments':[{'name':'Dr Arash Entezar – CV.pdf','mimeType':'application/pdf','hash':'1'*64,'size':2048},{'name':'Dr Arash Entezar – Cover Letter – '+clinic_name+'.pdf','mimeType':'application/pdf','hash':'2'*64,'size':3072}],'dailyLimit':20,'reservedToday':0}
   elif path.endswith('/mail/queue'):
@@ -48,6 +50,16 @@ with sync_playwright() as p:
   elif path=='/api/mail-automation/settings':policy['ready']=True;data={'settings':{'requestedMode':'automatic'}}
   else:missing.append((method,path));data={}
   if path=='/api/opportunities' and reorder:data['opportunities']=data['opportunities'][1:];data['total']=1
+  if path=='/api/opportunities' and q.get('includeClosed')==['true']:
+   data['opportunities'].append({
+    'id':'opp_'+'c'*32,'title':'Historical enquiry reference','organization':'Synthetic Closed Clinic',
+    'country':'AU','state':'NSW','status':'closed','kind':'vacancy','url':'https://example.invalid/job/c',
+    'contactEvidence':[
+     {'type':'email','value':'privacy@example.invalid','contactRole':'organization_general'},
+     {'type':'email','value':'ArchivedClinic@EXAMPLE.INVALID','contactRole':'application'}
+    ]
+   })
+   data['total']+=1
   r.fulfill(json=data)
 
  page.route('**/api/**',route)
@@ -86,5 +98,22 @@ with sync_playwright() as p:
  assert page.locator('.opportunity-bulk-mail').count()==0
  assert page.get_by_role('checkbox',name='انتخاب این آگهی برای ارسال دسته‌ای').count()==2
  assert page.get_by_role('checkbox',name='انتخاب این آگهی برای ارسال دسته‌ای').evaluate_all('(nodes)=>nodes.every(node=>!node.checked)')
+ page.locator('.opportunity-control-panel summary').click()
+ page.get_by_role('checkbox',name='موارد بسته‌شده نیز',exact=True).check()
+ archive=page.locator('.opportunity-result-card').filter(has_text='Synthetic Closed Clinic')
+ expect(archive).to_be_visible()
+ expect(archive.get_by_role('button',name='ارسال ایمیل و رزومه',exact=True)).to_have_count(0)
+ archive.get_by_role('button',name='ارسال ایمیل',exact=True).click()
+ dialog=page.locator('.manual-outreach-dialog')
+ expect(dialog.get_by_label('ایمیل گیرنده')).to_have_value('archivedclinic@example.invalid')
+ dialog.get_by_label('متن ایمیل').fill('I would like to enquire about a future suitable position.')
+ expect(dialog.get_by_label('متن ایمیل')).to_have_value('I would like to enquire about a future suitable position.')
+ dialog.get_by_role('button',name='بستن',exact=True).click()
+ archive.get_by_role('checkbox',name='انتخاب این آگهی برای ارسال دسته‌ای').check()
+ page.locator('.opportunity-result-card').filter(has_text='Synthetic Coastal Practice').get_by_role('checkbox',name='انتخاب این آگهی برای ارسال دسته‌ای').check()
+ page.locator('.opportunity-bulk-toolbar').get_by_role('button',name='ایمیل به موارد انتخاب‌شده',exact=True).click()
+ expect(dialog.get_by_label('مرکز برای ویرایش').locator('option')).to_have_count(2)
+ expect(dialog.get_by_label('مرکز برای ویرایش').locator('option').filter(has_text='Synthetic Closed Clinic')).to_have_count(1)
+ assert not any('/manual-outreach/' in path for path,_ in posts)
  assert not errors,errors
- print('PASS bulk list/default-all recipients/individual review/network dedup/explicit send/owner+filter resets/mobile layout. All provider calls synthetic.');b.close();server.shutdown()
+ print('PASS bulk list/default-all recipients/individual review/network dedup/explicit send/owner+filter resets/mobile layout, archived contact and mixed manual group. All provider calls synthetic.');b.close();server.shutdown()

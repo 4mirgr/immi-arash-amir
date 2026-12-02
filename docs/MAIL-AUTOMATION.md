@@ -69,3 +69,9 @@ The app stores the scheduled authorization on the server and submits the message
 ## Follow-up from a clinic conversation
 
 The Arash correspondence view filters by no reply, follow-up due, clinic reply, automatic acknowledgements and closed conversations. Follow-up drafts in due unanswered threads offer Brief and Requirements templates. The owner can edit the body and review the exact sender, thread recipient and saved PDF CV before confirming. The prior application stays in the same Gmail conversation. A follow-up still needs the seven-day waiting period and fresh Gmail source checks. A concurrent send with a different template cannot bypass the per-thread guard for accepted, in-flight or uncertain messages.
+
+## Manual contact from source cards
+
+The owner may start a manual email from opportunity, archived edition, source, funding, university, networking, private mail lead, correspondence or clinic-bank cards irrespective of the recorded fit. Use public or previously displayed contacts when available. The recipient field stays editable so the owner can supply a publicly confirmed business address. An empty field is valid while drafting.
+
+The composer uses the selected mailbox, the owner's templates and CV versions, and a fresh review for each recipient. The owner can edit the subject, email and optional Arash cover letter. One confirmation covers only the exact displayed, reviewed packages. Shared addresses in the same selection are collapsed and each recipient receives a separate message. The Gmail adapter still applies current sender consent, root and mailbox suppression, queue/attempt limits, exact-message deduplication, and terminal unknown outcomes. An older edition remains an enquiry context. Manual drafting cannot mark it active, update the source record or authorize automated outreach.

@@ -9,6 +9,9 @@
  --notification-panel-ink:#f7ffc3;
  --notification-halo:232,247,44;
  --notification-error:#ff9aae;
+ --notification-error-bg:#3e2030;
+ --notification-error-ink:#ffdee7;
+ --notification-error-edge:#e1849b;
 }
 :root[data-theme=light]{
  --notification-neon:#697100;
@@ -19,6 +22,9 @@
  --notification-panel-ink:#394100;
  --notification-halo:194,214,0;
  --notification-error:#a42343;
+ --notification-error-bg:#fff0f4;
+ --notification-error-ink:#782039;
+ --notification-error-edge:#bc607a;
 }
 .app :is(.mail-opportunity-toolbar-badge,.mail-opportunity-count,.notification-count,.unread-count,[data-notification-badge]){
  display:inline-grid;place-items:center;min-inline-size:1.4em;min-block-size:1.4em;
@@ -41,17 +47,46 @@
  border-color:var(--notification-edge);
  box-shadow:0 0 0 1px rgba(var(--notification-halo),.14),0 0 14px rgba(var(--notification-halo),.12);
 }
-.app :is(.notice[role=alert],.tools-attention,[data-notification-alert]),
-.app .toast:not(.toast-error){
+.app :is(.notice[role=alert],.tools-attention,[data-notification-alert]){
  background:var(--notification-panel);color:var(--notification-panel-ink);
 }
 .app :is([role=alert],.tools-attention,[data-notification-alert]){
  border-inline-start:3px solid var(--notification-edge);
 }
-.app .toast>svg{color:var(--notification-neon);flex-shrink:0}
-.app .toast.toast-error>svg{color:var(--notification-error)}
-.app .toast:not(.toast-error) button{color:var(--notification-panel-ink)}
-.app .toast button:focus-visible{outline:2px solid var(--notification-edge);outline-offset:3px}
+.app .toast{
+ --toast-edge:var(--notification-edge);
+ --toast-icon:var(--notification-neon);
+ position:fixed;inset-block-start:calc(14px + env(safe-area-inset-top,0px));left:50%;
+ transform:translateX(-50%);z-index:110;
+ max-inline-size:min(40rem,calc(100vw - 24px));max-block-size:45vh;max-block-size:45dvh;
+ display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:10px;
+ overflow:auto;box-sizing:border-box;padding:11px 12px;border:1px solid var(--toast-edge);border-radius:14px;
+ background:var(--notification-panel);color:var(--notification-panel-ink);
+ box-shadow:0 8px 26px #0007;font-size:.84rem;line-height:1.75;
+}
+.app .toast.toast-error{
+ --toast-edge:var(--notification-error-edge);
+ --toast-icon:var(--notification-error);
+ border-inline-start-width:4px;
+ background:var(--notification-error-bg);color:var(--notification-error-ink);
+}
+.app .toast-dialog-slot{position:sticky;inset-block-start:0;z-index:5;display:flow-root;flex:none}
+.app .toast.toast-in-dialog{
+ position:relative;inset:auto;transform:none;
+ max-inline-size:none;max-block-size:min(9rem,35dvh);margin:.65rem .65rem 0;
+}
+.app .toast-message{align-self:center;overflow-wrap:anywhere;white-space:pre-line}
+.app .toast>svg{color:var(--toast-icon);margin-block-start:7px;flex-shrink:0}
+.app .toast button{
+ display:grid;place-items:center;min-inline-size:36px;min-block-size:36px;padding:0;
+ border:0;border-radius:8px;background:transparent;color:inherit;
+}
+.app .toast button:hover{background:#ffffff12}
+.app .toast button:focus-visible{outline:2px solid var(--toast-edge);outline-offset:-2px}
+@media(max-width:640px){
+ .app .toast{inset-block-start:calc(8px + env(safe-area-inset-top,0px));width:calc(100vw - 16px);max-width:unset;padding:9px 10px}
+ .app .toast.toast-in-dialog{inset:auto;width:auto}
+}
 @keyframes notification-neon-breathe{
  0%,100%{box-shadow:0 0 0 1px rgba(var(--notification-halo),.18),0 0 8px rgba(var(--notification-halo),.2)}
  50%{box-shadow:0 0 0 2px rgba(var(--notification-halo),.28),0 0 20px rgba(var(--notification-halo),.44)}
@@ -66,4 +101,5 @@
   animation:none;box-shadow:none;border-color:CanvasText;background:Canvas;color:CanvasText;
  }
  .app :is([role=alert],.toast,.tools-attention,[data-notification-alert]){box-shadow:none;border-color:CanvasText}
+ .app .toast{background:Canvas;color:CanvasText}
 }

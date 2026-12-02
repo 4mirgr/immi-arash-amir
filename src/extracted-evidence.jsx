@@ -2,6 +2,8 @@ import {interfaceLocale} from './interface-locale.mjs';
 import React,{useEffect,useRef,useState} from 'react';
 import {api} from './api';
 import {MixedText} from './mixed-text';
+import {ManualOutreachButton} from './manual-outreach';
+import {publicContactEmails} from './manual-outreach-contacts.mjs';
 
 const SECTIONS=new Set(['all','study','pathway','development','jobs']);
 const HEADINGS={all:'محتوای خوانده‌شده و شواهد استخراج‌شده',study:'شواهد خوانده‌شدهٔ تحصیل و فاند',pathway:'شرایط و راهنمای مسیر از منابع خوانده‌شده',development:'مهارت‌ها و رویدادها از منابع خوانده‌شده',jobs:'شواهد خوانده‌شدهٔ فرصت‌های کاری'};
@@ -67,7 +69,10 @@ export function ExtractedEvidence({person,section='all',country=person==='amir'?
    {archive.length>0&&<div className="notice"><p>متن، نشانه‌هایی از بسته‌شدن یا بایگانی فراخوان دارد؛ بازبودن موقعیت از این صفحه تأیید نمی‌شود.</p><Excerpts label="عبارت‌های منبع دربارهٔ بسته‌شدن یا بایگانی" values={archive}/></div>}
    {summary?<p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}><MixedText>{summary}</MixedText></p>:<p className="muted">{read?(analysis?'خلاصهٔ قابل اتکایی از این صفحه ثبت نشده؛ متن منبع و شواهد را بررسی کنید.':'محتوا دریافت شده؛ تحلیل محتوایی این صفحه هنوز ثبت نشده است.'):'محتوا خوانده نشده است؛ خلاصه یا شرایطی برای آن ساخته نشده است.'}</p>}
    {analysis&&<><Excerpts label="شرط‌ها و عدم‌قطعیت‌های ذکرشده" values={uncertainty}/><Excerpts label="شرایط، مدارک و پیش‌نیازهای ذکرشده" values={analysis.requirements}/><Excerpts label="شواهد فاند و حمایت مالی" values={analysis.funding}/><Excerpts label="مهلت‌های ذکرشده؛ نیازمند تأیید تازگی" values={analysis.deadlines}/><Excerpts label="گام‌ها و اقدام‌های ذکرشده در منبع" values={analysis.actions}/></>}
-   {link&&<a className="secondary link" href={link} target="_blank" rel="noreferrer">بازکردن اصل منبع</a>}
+   <div className="form-actions">
+    {link&&<a className="secondary link" href={link} target="_blank" rel="noreferrer">بازکردن اصل منبع</a>}
+    <ManualOutreachButton name={text(list(item.enrichment?.organizations).find(org=>text(org?.name))?.name)||text(item.title)} recipients={publicContactEmails(item)} sourceUrl={link} purpose={selectedSection==='jobs'?'employment':selectedSection==='study'?'research':'general'}/>
+   </div>
    {list(analysis?.limitations).length>0&&<details style={{marginTop:10}}><summary>حدود این استخراج</summary><ul>{analysis.limitations.filter(value=>typeof value==='string').map((value,i)=><li key={i}><MixedText>{value}</MixedText></li>)}</ul></details>}
   </article>;})}
   {current&&total>15&&<div className="form-actions" style={{marginTop:14}}><button type="button" className="secondary" disabled={busy||page===0} onClick={()=>setPage(value=>Math.max(0,value-1))}>قبلی</button><span>صفحهٔ {count(page+1)} از {count(Math.ceil(total/15))}</span><button type="button" className="secondary" disabled={busy||(page+1)*15>=total} onClick={()=>setPage(value=>value+1)}>بعدی</button></div>}

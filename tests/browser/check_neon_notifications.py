@@ -11,12 +11,12 @@ work = tempfile.TemporaryDirectory()
 root = Path(work.name)
 source = (repo/'src/main.jsx').read_text()
 assert 'neon-notifications.css' in source, 'The shared notification style must be imported by the actual app.'
-source="import {createRoot} from 'react-dom/client';"+"\n"+source
-source = source.replace('const [automationTab,setAutomationTab]=useState("operations");', 'const [automationTab,setAutomationTab]=useState("operations");window.__tab=setTab;window.__toast=setToast;')
+source="import {createRoot} from 'react-dom/client';\nimport {FloatingSendDock} from './send-action-dock';\n"+source
+source = source.replace('const requestEpoch = currentPerson.current.epoch;', 'const requestEpoch = currentPerson.current.epoch;window.__tab=setTab;window.__toast=notify;')
 # Keep the real app/components and actual current CSS. This is a display-only
 # harness in place of the login gate, not a production authentication bypass.
 source += """
-function Harness(){const[owner,setOwner]=useState('arash');window.__owner=setOwner;return <App key={owner} cloud initialPerson={owner} workspaceOwnerId={owner==='arash'?'11111111-1111-4111-8111-111111111111':'22222222-2222-4222-8222-222222222222'} onSignOut={()=>{}}/>}
+function Harness(){const[owner,setOwner]=useState('arash');window.__owner=setOwner;return <><App key={owner} cloud initialPerson={owner} workspaceOwnerId={owner==='arash'?'11111111-1111-4111-8111-111111111111':'22222222-2222-4222-8222-222222222222'} onSignOut={()=>{}}/><FloatingSendDock><div className="send-action-dock"><button type="button">Synthetic send controls</button></div></FloatingSendDock></>}
 createRoot(document.getElementById('root')).render(<Harness/>);
 """
 subprocess.run(['node', '--input-type=module', '-e', 'import {build} from "esbuild";await build('+json.dumps({'stdin': {'contents': source, 'resolveDir': str(repo/'src'), 'sourcefile': 'notification-audit.jsx', 'loader': 'jsx'}, 'outfile': str(root/'app.js'), 'bundle': True, 'format': 'esm', 'external': ['/fonts/*'], 'logLevel': 'silent'})+');'], cwd=repo, check=True)
@@ -43,7 +43,8 @@ def route(request):
     elif path == '/api/google/mail-opportunities' and scenario != 'mail_error':
         data = {'bucket': 'ready', 'items': [{'bucket': 'ready', 'id': 'mop_'+'a'*32, 'title': 'Synthetic GP role', 'clinicName': 'Synthetic Practice', 'status': 'suggested', 'unread': True, 'receivedAt': '2026-11-19T01:00:00Z', 'fit': {}, 'draft': {}}], 'unreadCount': 27, 'more': False}
     elif path == '/api/opportunities' and scenario != 'opportunity_error':
-        data = {'opportunities': [], 'total': 0}
+        items = [{'id': 'opp_'+'b'*32, 'country': 'AU', 'state': 'NSW', 'title': 'Synthetic GP position', 'organizationName': 'Synthetic practice', 'status': 'open', 'opportunityType': 'job', 'url': 'https://practice.example.invalid/jobs'}] if scenario == 'opportunity_layout' else []
+        data = {'opportunities': items, 'total': len(items)}
     elif path == '/api/opportunities/sources':
         data = {'sources': [], 'automation': {'observed': True, 'status': 'completed', 'overdue': False}}
     elif path == '/api/gp-workflow/settings':
@@ -101,7 +102,7 @@ with sync_playwright() as p:
                         page.evaluate("scale=>document.documentElement.style.setProperty('--workspace-text-scale',scale)", scale)
                         page.evaluate("window.__toast('Synthetic notification: review the new opportunity.')")
                         expect(page.locator('.toast')).to_be_visible()
-                        snapshot = page.evaluate("""()=>{const style=node=>{const s=getComputedStyle(node),r=node.getBoundingClientRect();return {colour:s.color,background:s.backgroundColor,border:s.borderColor,shadow:s.boxShadow,animation:s.animationName,duration:s.animationDuration,x:r.x,right:r.right,width:r.width,height:r.height}};return {badges:[...document.querySelectorAll('.mail-opportunity-toolbar-badge,.mail-opportunity-count')].map(style),toast:style(document.querySelector('.toast')),alerts:[...document.querySelectorAll('[role=alert]')].map(style),plain:[...document.querySelectorAll('.notice:not([role=alert])')].map(style),overflow:document.documentElement.scrollWidth>innerWidth}}""")
+                        snapshot = page.evaluate("""()=>{const style=node=>{const s=getComputedStyle(node),r=node.getBoundingClientRect();return {colour:s.color,background:s.backgroundColor,border:s.borderColor,shadow:s.boxShadow,animation:s.animationName,duration:s.animationDuration,x:r.x,right:r.right,width:r.width,height:r.height,top:r.top,bottom:r.bottom}};return {badges:[...document.querySelectorAll('.mail-opportunity-toolbar-badge,.mail-opportunity-count')].map(style),toast:style(document.querySelector('.toast')),dock:style(document.querySelector('.send-action-stack')),alerts:[...document.querySelectorAll('[role=alert]')].map(style),plain:[...document.querySelectorAll('.notice:not([role=alert])')].map(style),overflow:document.documentElement.scrollWidth>innerWidth}}""")
                         case = f'{owner}/{language}/{theme}/{width}/{scale}: {snapshot}'
                         assert not snapshot['overflow'], case
                         assert contrast(snapshot['toast']['colour'], snapshot['toast']['background']) >= 4.5, case
@@ -113,6 +114,7 @@ with sync_playwright() as p:
                             assert badge['animation'] == 'notification-neon-breathe' and badge['duration'] == '2.8s', case
                             assert badge['shadow'] != 'none' and badge['width'] >= 15 and badge['height'] >= 15, case
                         assert snapshot['toast']['x'] >= 0 and snapshot['toast']['right'] <= width+1, case
+                        assert 0 < snapshot['toast']['top'] <= 18 and snapshot['toast']['bottom'] < snapshot['dock']['top'], case
                         if owner == 'arash' and width == 390 and scale == 1.5:
                             page.screenshot(path=f'/tmp/aus-neon-notifications-{language}-{theme}-390.png')
                 if owner == 'arash':
@@ -125,12 +127,64 @@ with sync_playwright() as p:
                     page.emulate_media(reduced_motion='no-preference')
         page.evaluate("window.__toast('Synthetic request failed. Please try again.')")
         expect(page.locator('.toast.toast-error')).to_be_visible()
+        expect(page.locator('.toast.toast-error')).to_have_attribute('role', 'alert')
         expect(page.locator('.toast.toast-error .lucide-triangle-alert')).to_have_count(1)
         error_style = page.locator('.toast.toast-error').evaluate("node=>({text:getComputedStyle(node).color,bg:getComputedStyle(node).backgroundColor,icon:getComputedStyle(node.querySelector('svg')).color,animation:getComputedStyle(node).animationName})")
         assert contrast(error_style['text'], error_style['bg']) >= 4.5 and error_style['animation'] == 'none', error_style
         assert error_style['icon'] != error_style['text'], error_style
+    page.set_viewport_size({'width': 320, 'height': 550})
+    page.evaluate("""()=>{
+        const dialog=document.createElement('dialog');
+        dialog.className='mail-opportunity-batch-dialog';
+        dialog.appendChild(document.createElement('article')).textContent='Synthetic native send review';
+        document.querySelector('.app').appendChild(dialog);
+        dialog.showModal();
+    }""")
+    inside = page.locator('dialog[open] .toast[role=alert]')
+    expect(inside).to_contain_text('Synthetic request failed')
+    inside.get_by_role('button', name='Dismiss notification').click()
+    expect(inside).to_have_count(0)
+    page.evaluate("window.__toast('Synthetic request failed inside the dialog.')")
+    expect(inside).to_be_visible()
+    page.evaluate("document.querySelector('dialog').close()")
+    expect(page.locator('.toast[role=alert]')).to_be_visible()
+    assert page.locator('.toast').bounding_box()['y'] < 18
+    page.evaluate("""()=>{
+        const dialog=document.querySelector('dialog');
+        dialog.className='synthetic-scrollable-dialog';
+        dialog.setAttribute('data-no-translate','true');
+        dialog.style.cssText='max-height:280px;width:calc(100% - 24px);overflow:auto;';
+        dialog.querySelector('article').style.height='1200px';
+        dialog.showModal();
+        dialog.scrollTop=650;
+    }""")
+    expect(inside).to_be_visible()
+    page.evaluate("window.__toast('دریافت تازه موقتاً انجام نشد؛ اطلاعات آخرین دریافت و مرحلهٔ کار شما حفظ شده‌اند. اتصال خودکار دوباره بررسی می‌شود.')")
+    expect(inside).to_contain_text('The latest update could not be received.')
+    inside.get_by_role('button', name='Dismiss notification').click()
+    expect(inside).to_have_count(0)
+    page.evaluate("document.querySelector('dialog').close()")
+    page.clock.install()
+    page.evaluate("window.__toast('Synthetic notification.')")
+    expect(page.locator('.toast[role=status]')).to_have_count(1)
+    page.evaluate("window.__toast('Synthetic final request failed.')")
+    page.clock.fast_forward(4600)
+    expect(page.locator('.toast[role=alert]')).to_contain_text('Synthetic final request failed')
+    page.locator('.toast[role=alert]').get_by_role('button', name='Dismiss notification').click()
+    expect(page.locator('.toast')).to_have_count(0)
+    owner, scenario = 'arash', 'opportunity_layout'
+    page.evaluate("""()=>{
+        document.documentElement.dataset.theme='dark';
+        window.__owner('arash');
+    }""")
+    expect(page.locator('.arash-workspace')).to_be_visible()
+    page.evaluate("window.__tab('opportunities')")
+    expect(page.locator('.arash-opportunity-row').first).to_be_visible()
+    colours = page.evaluate("""()=>['.opportunity-workspace','.opportunity-control-panel','.arash-opportunity-row','.inbox-search'].map(selector=>getComputedStyle(document.querySelector(selector)).backgroundColor)""")
+    assert len(set(colours)) >= 3, colours
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     assert not writes, writes
     assert not errors, errors
-    print('PASS actual app unread counts, source errors and toasts: both owners, light/dark, Persian/English, 320/390/1440, 100/150% text, contrast, gentle halo, reduced-motion and no provider writes.')
+    print('PASS actual app unread counts, source errors and notifications: both owners, light/dark, Persian/English, 320/390/1440, 100/150% text, contrast, gentle halo, reduced motion, visible above the send dock and inside native dialog, persistent errors and no provider writes.')
     browser.close()
 server.shutdown()

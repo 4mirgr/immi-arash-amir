@@ -16,6 +16,7 @@ const deniedLevelOne=new RegExp([
 function levelOne(parts){
  const excerpts=[];
  for(const text of parts){
+  if(!/level/i.test(text))continue;
   const wording=normalizeWording(text);
   if(/\b(?:PESCI|supervision)\b[^.!?;]{0,90}\blevel\s*[2-4]\s*(?:or above|and above|minimum|\+)|\blevel\s*[2-4]\s*(?:or above|and above|\+)\s*(?:clinical\s+)?supervision\b/i.test(wording)&&!conditional.test(wording)){excerpts.push({text,status:'restricted',reason:'stated_minimum_supervision_level_above_one'});continue;}
   if(!levelOneMention.test(wording))continue;
@@ -30,9 +31,10 @@ function levelOne(parts){
 function routeBarriers(title,parts){
  const barriers=[];
  const supervisorTitle=/^(?:(?:vr |senior )?(?:general practitioner|GP)\s*[/&:–—-]\s*(?:GP |clinical )?supervisor|(?:GP|general practice|clinical) supervisor)(?=$|\s*[|–—-]|\s*\(|\s+at\b)/i;
- const supervisorHire=parts.find(text=>/\b(?:seeking|hiring|recruiting|looking for)\s+(?:an?\s+)?(?:experienced\s+|senior\s+|vocationally registered\s+)?(?:general practitioner|GP)\s+(?:with the (?:capacity|ability) to|to)\s+(?:offer|provide)\s+level[ -]*(?:1|one)\s+(?:clinical\s+)?supervision\b/i.test(normalizeWording(text)));
+ const supervisorHire=parts.find(text=>/level/i.test(text)&&/\b(?:seeking|hiring|recruiting|looking for)\s+(?:an?\s+)?(?:experienced\s+|senior\s+|vocationally registered\s+)?(?:general practitioner|GP)\s+(?:with the (?:capacity|ability) to|to)\s+(?:offer|provide)\s+level[ -]*(?:1|one)\s+(?:clinical\s+)?supervision\b/i.test(normalizeWording(text)));
  if(supervisorTitle.test(title.trim())||supervisorHire)barriers.push({code:'supervisor_hire',field:'role',text:supervisorHire||title});
  const priorPesci=parts.find(text=>{
+  if(!/pesci/i.test(text))return false;
   const wording=normalizeWording(text);
   return !/\b(?:not|no|preferred|desirable|may|might|if|whether)\b/i.test(wording)&&(
    /\b(?:must|required to|need to)\s+(?:already\s+)?(?:have\s+)?(?:successfully\s+)?(?:pass(?:ed)?|complete[ds]?)\s+(?:the\s+)?PESCI\b[^.!?;]{0,45}\b(?:before|prior to|at the time of)\s+(?:you\s+apply|applying|(?:an?\s+|your\s+|the\s+)?applications?|being considered)\b/i.test(wording)||
@@ -49,7 +51,7 @@ export function assessOpportunityFit(item,profileId='arash',existingScreening=nu
  const screening=existingScreening?.profileId===profileId&&existingScreening.fields?existingScreening:screenOpportunity(item,profileId),parts=sentences(item);
  const signals={level1:levelOne(parts),...screening.fields};
  // A fellowship prerequisite is source evidence, not a finding that this person lacks it.
- const prerequisites=parts.filter(text=>!/(?:not required|not essential|not mandatory|preferred|working towards)/i.test(text)&&/\b(?:FRACGP|FACRRM|FRACP|fellowship of (?:RACGP|ACRRM|RACP))\b[^.!?;]{0,100}\b(?:required|essential|mandatory)\b|\b(?:must (?:have|hold)|require[ds]?)\b[^.!?;]{0,100}\b(?:FRACGP|FACRRM|FRACP|fellowship)\b/i.test(text));
+ const prerequisites=parts.filter(text=>/FRACGP|FACRRM|FRACP|fellowship/i.test(text)&&!/(?:not required|not essential|not mandatory|preferred|working towards)/i.test(text)&&/\b(?:FRACGP|FACRRM|FRACP|fellowship of (?:RACGP|ACRRM|RACP))\b[^.!?;]{0,100}\b(?:required|essential|mandatory)\b|\b(?:must (?:have|hold)|require[ds]?)\b[^.!?;]{0,100}\b(?:FRACGP|FACRRM|FRACP|fellowship)\b/i.test(text));
  if(prerequisites.length)signals.registration={...signals.registration,status:'restricted',excerpts:[...prerequisites.map(text=>({text,status:'restricted',reason:'stated_qualification_prerequisite'})),...signals.registration.excerpts].slice(0,3)};
  const title=typeof item?.title==='string'?item.title.slice(0,600):'',barriers=screening.applicable?routeBarriers(title,parts):[];
  const positives=[],restrictions=barriers.map(({field,text})=>({field,text})),unknowns=[];

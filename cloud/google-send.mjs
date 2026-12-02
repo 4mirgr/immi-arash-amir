@@ -166,9 +166,9 @@ async function prepare(env,context,payload,fetcher){
     if(gpApplication){
       attachments=await buildGpApplicationAttachments({cvText:rows[0].text,practiceName:applicationDocuments.practiceName,coverLetter:applicationDocuments.coverLetter});
       cvHash=await hash(JSON.stringify({version:GP_APPLICATION_DOCUMENT_VERSION,cvHash,cvVersionId:payload.cvVersionId,cvVersion:Number(rows[0].version)||1,attachments:attachments.map(({bytes,...meta})=>meta)}));
-    }else if(followingUp&&context.profileId==='arash'){
+    }else if((followingUp||context.outreachPdfCv===true)&&context.profileId==='arash'){
       attachment=await buildGpApplicationCV(rows[0].text);
-      cvHash='follow-up-pdf:'+attachment.hash;
+      cvHash=(followingUp?'follow-up-pdf:':'owned-cv-pdf:')+attachment.hash;
     }else attachment={name:`cv-${context.profileId}-v${Number(rows[0].version)||1}.docx`,bytes:createDocx(rows[0].text)};
   }
   if(payload.driveFileId){attachment=await driveAttachment(env,context,payload,account,fetcher);cvHash='drive:'+attachment.hash;}
@@ -208,13 +208,14 @@ function preview(data){return {attachment:data.attachment,...(data.attachments?{
 async function enqueue(env,context,payload,fetcher){
   if(payload.driveFileId&&(typeof payload.driveAttachmentHash!=='string'||!/^([a-f0-9]{64})$/.test(payload.driveAttachmentHash)))throw new SendError(400,'drive_attachment_review_required');
   const db=dbFor(env),data=await prepare(env,context,payload,fetcher),items=[],excluded=[...data.excluded];
+  if(data.recipients.length&&context.validateQueueReview&&!await context.validateQueueReview(preview(data)))throw new SendError(409,'manual_outreach_changed_review_required');
   for(const item of data.recipients){
     if(item.existing){
      if(context.privateMailSchedule)throw new SendError(409,item.existing.status==='queued'?'mail_opportunity_pending_dispatch':'schedule_review_required');
      items.push({...publicItem(item.existing),reused:true});continue;
     }
     // Each conditional insert reserves one daily slot atomically, including concurrent requests.
-    const encryptMime=data.attachment||data.attachments||item.followUpContext&&item.attachmentName?.endsWith('.pdf');
+    const encryptMime=data.attachment||data.attachments||item.attachmentName?.endsWith('.pdf');
     const storedMime=encryptMime?await protectDriveMime(env,context.userId,item.raw,Boolean(data.attachments)):item.raw;
     const insert=(guard='',args=[])=>stmt(db,`INSERT INTO google_send_queue(id,owner_id,profile_id,google_subject,google_email,fingerprint,recipient,subject,raw_mime,cv_version_id,attachment_name,reply_thread_id,follow_up_context,mail_opportunity_context,status,created_at,created_day)
       SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,? WHERE (SELECT count(*) FROM google_send_queue WHERE owner_id=? AND created_day=?)<?${guard}

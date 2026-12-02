@@ -12,6 +12,7 @@ import {handleMailOpportunitiesRequest} from './mail-opportunities.mjs';
 import {handleMailOpportunitySendRequest} from './mail-opportunity-send.mjs';
 import {runMailOpportunityNotificationCycle} from './mail-opportunity-notification-cycle.mjs';
 import {handleGoogleSendRequest} from './google-send.mjs';
+import {handleManualOutreachRequest} from './manual-outreach.mjs';
 import {handleGoogleServicesRequest} from './google-services.mjs';
 import {handleOpportunityV2Request} from './opportunity-store.mjs';
 import {handleRegisteredSourcesRequest,collectRegisteredSources} from './source-collectors.mjs';
@@ -150,6 +151,7 @@ export function createHandler(fetcher = fetch) {
       }
       if(url.pathname.startsWith('/api/google/')){
         const context=googleAccountContext(request,{userId:user.id,profileId,rest});
+        if(url.pathname.startsWith('/api/google/manual-outreach/'))return await handleManualOutreachRequest(request,env,context,fetcher)||json({error:'Not found'},404);
         if(url.pathname==='/api/google/clinic-correspondence/sync'){
           if(request.method!=='POST')throw new ApiError(405,'Method not allowed');
           const body=await payload(request);if(Object.keys(body).length)throw new ApiError(400,'No synchronization parameters are accepted');
