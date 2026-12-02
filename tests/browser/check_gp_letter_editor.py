@@ -187,6 +187,14 @@ window.fetch=(url,options)=>{
                 page.get_by_role('checkbox', name='این عبارت را در منبع کلینیک بررسی کردم.', exact=True).check()
                 page.get_by_role('checkbox', name='این سابقه مربوط به خود من است و می‌توانم آن را مستند کنم.', exact=True).check()
 
+        def wait_for_held_request():
+            # Pump the route callback before advancing the synthetic timeout.
+            for _ in range(100):
+                if held:
+                    break
+                page.wait_for_timeout(50)
+            assert len(held) == 1, 'Expected one intercepted preparation request'
+
         # A suggested letter is editable before review, but dirty text cannot
         # silently continue or authorize transport using an older letter.
         expect(page.locator('.gp-letter-editor')).to_be_visible()
@@ -234,8 +242,8 @@ window.fetch=(url,options)=>{
         page.evaluate('window.__ignorePreparationAbort=true')
         mode = 'hold_generation'
         page.locator('.gp-compact-continue > button').click()
-        page.wait_for_timeout(50)
-        assert len(held) == 1 and len(writes) == 1
+        wait_for_held_request()
+        assert len(writes) == 1
         page.clock.fast_forward(30001)
         expect(page.get_by_role('alert')).to_contain_text('gp_preparation_timeout')
         expect(page.get_by_role('button', name='دوباره آماده‌سازی کن', exact=True)).to_be_enabled()
@@ -263,8 +271,7 @@ window.fetch=(url,options)=>{
         confirm()
         mode = 'hold_generation'
         page.locator('.gp-compact-continue > button').click()
-        page.wait_for_timeout(50)
-        assert len(held) == 1
+        wait_for_held_request()
         reset(person='amir')
         request, late = held.pop()
         request.fulfill(json=late)
@@ -278,8 +285,7 @@ window.fetch=(url,options)=>{
         # replacing the saved wording with a fresh unreviewed letter.
         mode = 'hold_restoration'
         page.evaluate('window.__language("en");window.__reset(true,"arash",'+json.dumps(EDIT)+')')
-        page.wait_for_timeout(50)
-        assert len(held) == 1
+        wait_for_held_request()
         page.clock.fast_forward(30001)
         expect(page.get_by_role('alert')).to_contain_text('gp_preparation_timeout')
         expect(page.get_by_role('button', name='Retry preparation', exact=True)).to_be_enabled()
