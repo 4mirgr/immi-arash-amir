@@ -1,6 +1,10 @@
 # Start here: project handoff
 
-Updated 2026-11-29 UTC. This recovery guide records project rules, architecture, public research and release evidence. Retrieve private state through each owner's authorized storage.
+Updated 2026-12-02 UTC. This recovery guide records project rules, architecture, public research and release evidence. Retrieve private state through each owner's authorized storage.
+
+AUS accepts PostgREST’s empty HTTP 201 response for successful `return=minimal` writes. Saving a correspondence preference, draft or default selection is acknowledged without reading an absent JSON body. The correspondence preference does not grant transport approval. The Google verification panel distinguishes the recorded Gmail send scope from a provider-acknowledged message receipt.
+
+A temporary operations-status failure keeps the last checked status for the current owner and labels it accordingly. GP package preview, generation and restoration stop waiting after 30 seconds. The editor keeps available review material and offers a retry. The preparation deadline does not apply to sending or scheduling.
 
 The Google consent popup submits the one-use launch ticket from a fresh blank document with `strict-origin` set only inside the popup. Chromium sends `Origin: null` for a form navigation under `no-referrer`. The popup keeps the actual app Origin on the POST and leaves the rest of the site's referrer policy in place. The launch endpoint continues to require the exact configured origin, the one-use ticket and the browser-bound callback. For a stored `reconnect_required` status, the owner needs to renew the affected Google grant and check Gmail send permission in the same mailbox slot.
 

@@ -97,6 +97,9 @@ function Harness(){const [version,setVersion]=useState(0),[compact,setCompact]=u
             if mode == 'package_error':
                 request.fulfill(status=500, json={'error': 'Request failed'})
                 return
+            if mode == 'hold_generation' and method == 'POST':
+                held.append((request, package(payload.get('cvVersionId', CV), p2='LATE obsolete preparation result.', saved=True)))
+                return
             data = package(payload.get('cvVersionId', query.get('cvVersionId', [CV])[0]))
         elif path == '/api/gp-writing/templates':
             data = {'items': [{'id': STYLE, 'name': 'My clinical style', 'revision': 1, 'style': {'focus': 'teamwork', 'tone': 'warm_professional'}}]}
@@ -119,6 +122,9 @@ function Harness(){const [version,setVersion]=useState(0),[compact,setCompact]=u
         elif path.endswith('/restore-edit'):
             assert payload == {'editedDraftId': EDIT}
             data = saved
+            if mode == 'hold_restoration':
+                held.append((request, saved))
+                return
             if mode == 'restore_stale':
                 data = {**package(saved['cvVersionId']), 'editedDraftId': EDIT, 'ownerEditNeedsReview': True,
                         'manualSubjectIndex': saved['manualSubjectIndex'], 'restoredSelection': saved['restoredSelection'],
@@ -150,6 +156,16 @@ function Harness(){const [version,setVersion]=useState(0),[compact,setCompact]=u
         browser = playwright.chromium.launch(executable_path=shutil.which('chromium'), args=['--no-sandbox'])
         page = browser.new_page(viewport={'width': 390, 'height': 900})
         page.set_default_timeout(5000)
+        page.clock.install()
+        page.add_init_script("""
+const actualFetch=window.fetch;
+window.fetch=(url,options)=>{
+ if(window.__ignorePreparationAbort&&String(url).match(/\\/(package|restore-edit)(?:\\?|$)/)){
+  const {signal,...rest}=options||{};return actualFetch(url,rest);
+ }
+ return actualFetch(url,options);
+};
+""")
         page.route('**/api/**', route)
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.goto('http://127.0.0.1:'+str(server.server_port))
@@ -209,6 +225,75 @@ function Harness(){const [version,setVersion]=useState(0),[compact,setCompact]=u
         assert writes[-1][1]['clinicQuote'] == CQ and writes[-1][1]['cvQuote'] == VQ
         assert writes[-1][1]['confirmCvQuote'] is True and writes[-1][1]['cvVersionId'] == CV
         assert not [p for p, _ in writes if '/mail/' in p]
+
+        # A preparation POST has its own deadline. Even a transport that ignores
+        # abort cannot leave controls locked or let an old ready reply open Send.
+        reset()
+        writes.clear()
+        confirm()
+        page.evaluate('window.__ignorePreparationAbort=true')
+        mode = 'hold_generation'
+        page.locator('.gp-compact-continue > button').click()
+        page.wait_for_timeout(50)
+        assert len(held) == 1 and len(writes) == 1
+        page.clock.fast_forward(30001)
+        expect(page.get_by_role('alert')).to_contain_text('gp_preparation_timeout')
+        expect(page.get_by_role('button', name='دوباره آماده‌سازی کن', exact=True)).to_be_enabled()
+        expect(page.locator('.gp-compact-continue > button')).to_be_disabled()
+        expect(page.locator('.send-action-dock-letter > button')).to_be_disabled()
+        expect(page.locator('.gp-compact-letter .application-cover-preview pre')).to_contain_text(P2)
+        expect(page.get_by_role('checkbox', name='متنِ مربوط به کلینیک و سابقهٔ همین رزومه را بررسی کردم.', exact=True)).to_be_checked()
+        expect(page.get_by_label('نسخهٔ رزومهٔ بستهٔ GP', exact=True)).to_have_value(CV)
+        assert len(writes) == 1 and page.evaluate('window.__selection') is None
+        mode = 'success'
+        page.get_by_role('button', name='دوباره آماده‌سازی کن', exact=True).click()
+        expect(page.get_by_role('alert')).to_have_count(0)
+        assert len(writes) == 2 and writes[-1][1]['cvVersionId'] == CV
+        request, late = held.pop()
+        request.fulfill(json=late)
+        page.wait_for_timeout(50)
+        expect(page.locator('.gp-compact-letter .application-cover-preview pre')).not_to_contain_text('LATE obsolete')
+        assert page.evaluate('window.__selection') is None
+        assert not [p for p, _ in writes if '/mail/' in p]
+
+        # Leaving the owner scope cancels preparation. A late successful reply
+        # must not create an editor, receipt or sender selection in another panel.
+        reset()
+        writes.clear()
+        confirm()
+        mode = 'hold_generation'
+        page.locator('.gp-compact-continue > button').click()
+        page.wait_for_timeout(50)
+        assert len(held) == 1
+        reset(person='amir')
+        request, late = held.pop()
+        request.fulfill(json=late)
+        page.wait_for_timeout(50)
+        expect(page.locator('.gp-letter-editor')).to_have_count(0)
+        assert page.evaluate('window.__selection') is None
+        assert not [p for p, _ in writes if '/mail/' in p]
+
+        # Restoring a saved letter is also a bounded preparation POST. Its
+        # timeout must keep the chosen CV and offer restoration again, without
+        # replacing the saved wording with a fresh unreviewed letter.
+        mode = 'hold_restoration'
+        page.evaluate('window.__language("en");window.__reset(true,"arash",'+json.dumps(EDIT)+')')
+        page.wait_for_timeout(50)
+        assert len(held) == 1
+        page.clock.fast_forward(30001)
+        expect(page.get_by_role('alert')).to_contain_text('gp_preparation_timeout')
+        expect(page.get_by_role('button', name='Retry preparation', exact=True)).to_be_enabled()
+        expect(page.get_by_label('نسخهٔ رزومهٔ بستهٔ GP', exact=True)).to_have_value(CV)
+        assert page.evaluate('window.__selection') is None
+        mode = 'success'
+        page.get_by_role('button', name='Retry preparation', exact=True).click()
+        expect(page.locator('.gp-letter-editor-saved')).to_be_visible()
+        request, late = held.pop()
+        request.fulfill(json={**late, 'body': 'LATE obsolete restoration result.'})
+        page.wait_for_timeout(50)
+        expect(page.locator('.gp-compact-letter .application-cover-preview pre')).not_to_contain_text('LATE obsolete')
+        assert page.evaluate('window.__selection') is None
+        page.evaluate('window.__ignorePreparationAbort=false')
         reset()
         writes.clear()
         assert not [p for p, _ in writes if p.endswith('/manual-edit')]

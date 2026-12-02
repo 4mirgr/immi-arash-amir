@@ -100,6 +100,11 @@ export function createHandler(fetcher = fetch) {
         const response = await fetcher(cfg.url+'/rest/v1/'+table+query,{...options,headers:{...headers,...options.headers}});
         if (!response.ok) throw new ApiError(response.status === 401 ? 401 : response.status === 400 ? 400 : response.status === 409 ? 409 : 502, response.status === 400 ? 'Database rejected invalid content' : 'Database request failed');
         if (response.status === 204) return null;
+        // PostgREST can return 201 with no body for a successful minimal write.
+        if (options.headers?.Prefer?.split(',').some(preference=>preference.trim()==='return=minimal')) {
+          await response.body?.cancel().catch(()=>{});
+          return null;
+        }
         return response.json();
       }
       const members = await rest('immi_memberships','?select=profile_id&user_id=eq.'+encodeURIComponent(user.id));

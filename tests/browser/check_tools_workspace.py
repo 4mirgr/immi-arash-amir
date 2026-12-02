@@ -21,12 +21,15 @@ function ToolsHarness(){const[owner,setOwner]=useState('arash');window.__owner=s
  shutil.copytree(repo/'public/fonts',root/'fonts')
  for name in ['brand-aa-64.png','brand-aa-180.png']:shutil.copyfile(repo/'public'/name,root/name)
  server=ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,directory=directory));threading.Thread(target=server.serve_forever,daemon=True).start()
- current={'owner':'arash'};requests=[];writes=[];errors=[]
+ current={'owner':'arash'};requests=[];writes=[];errors=[];allow_preference_write=False;saved_preferences={}
  def api(route):
   request=route.request;url=urlparse(request.url);path=url.path;query=parse_qs(url.query);who=query.get('profile',[current['owner']])[0]
   requests.append((request.method,path,who))
+  if request.method=='PUT' and path=='/api/settings' and allow_preference_write:
+   choice=json.loads(request.post_data);assert who=='arash' and choice=={'emailPolicy':'approval_required'}
+   saved_preferences[who]=choice;writes.append(path);route.fulfill(json=choice);return
   if request.method!='GET':writes.append(path);route.fulfill(status=403,json={'error':'Synthetic writes are not permitted'});return
-  if path=='/api/bootstrap':data={'profiles':[{'id':who,'name':'Synthetic doctor','cvText':'Synthetic private CV','planning':{}}],'clinics':[],'stations':[],'revision':'synthetic','settings':{},'integrations':{'telegram':{'connected':True,'enabled':True}}}
+  if path=='/api/bootstrap':data={'profiles':[{'id':who,'name':'Synthetic doctor','cvText':'Synthetic private CV','planning':{}}],'clinics':[],'stations':[],'revision':'synthetic','settings':saved_preferences.get(who,{}),'integrations':{'telegram':{'connected':True,'enabled':True}}}
   elif path=='/api/updates':data={'revision':'synthetic'}
   elif path=='/api/google/status':
    secondary=query.get('mailbox')==['secondary'];data={'configured':True,'connected':False,'status':'not_connected' if secondary else 'reconnect_required','email':who+('.secondary' if secondary else '.primary')+'@example.invalid','capabilities':{}}
@@ -88,6 +91,16 @@ function ToolsHarness(){const[owner,setOwner]=useState('arash');window.__owner=s
   expect(page.locator('#automation-telegram .tools-section-body > section.panel')).to_be_visible()
   assert not writes,writes;assert not errors,errors
   page.screenshot(path='/tmp/aus-tools-telegram-en-1440.png',full_page=True)
+  current['owner']='arash';page.evaluate('window.__owner("arash")');page.evaluate('window.__tab("settings")')
+  if page.locator('html').get_attribute('data-language')!='en':page.locator('.language-control').click()
+  preference=page.locator('#correspondence-policy');preference.locator('summary').click()
+  expect(preference.get_by_text('Prefer the default template',exact=True)).to_be_visible()
+  preference.get_by_role('radio',name='Approve before sending',exact=False).check()
+  allow_preference_write=True
+  preference.get_by_role('button',name='Save preference').click()
+  expect(page.get_by_text('Correspondence preference saved.',exact=True)).to_be_visible()
+  assert writes==['/api/settings'] and saved_preferences['arash']=={'emailPolicy':'approval_required'}
+  assert not errors,errors
   print('PASS tools workspace: '+str(checks)+' quiet collapsed layouts; explicit lazy opens, own-account reconnect action, editor retention, keyboard control, requested Telegram menu, English/mobile150%; no provider writes.')
   browser.close()
  server.shutdown()

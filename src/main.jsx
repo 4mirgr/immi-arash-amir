@@ -127,6 +127,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
     [page, setPage] = useState(1);
   const [automationTab,setAutomationTab]=useState("operations");
   const [loadProblem,setLoadProblem]=useState(null);
+  const [policySaving,setPolicySaving]=useState(false);
   const googleConnection = useGoogleConnection(person, cloud);
   const secondaryGoogleConnection = useGoogleConnection(person, cloud, "secondary");
   const [composeSelection,setComposeSelection] = useState({owner:person,mailbox:"primary"});
@@ -170,6 +171,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
     alive.current &&
     currentPerson.current.person === person &&
     currentPerson.current.epoch === requestEpoch;
+  useEffect(()=>setPolicySaving(false),[person]);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -953,6 +955,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
                   <input
                     type="radio"
                     name="policy"
+                    disabled={policySaving}
                     checked={policy === "approval_required"}
                     onChange={() => setPolicy("approval_required")}
                   />
@@ -965,40 +968,36 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
                   <input
                     type="radio"
                     name="policy"
+                    disabled={policySaving}
                     checked={policy === "auto_after_connection"}
                     onChange={() => setPolicy("auto_after_connection")}
                   />
                   <span>
-                    <strong>ارسال با قالب پیش‌فرض</strong>
-                    <small>
-                      پس از اتصال Gmail و تعریف محدودیت‌های ارسال قابل فعال‌سازی
-                      است.
-                    </small>
+                    <strong>{t("ترجیح استفاده از قالب پیش‌فرض","Prefer the default template")}</strong>
+                    <small>{t("قالب را هنگام بازبینی انتخاب کنید. ارسال هر ایمیل به تأیید شما نیاز دارد.","Choose a template when reviewing the application. Each email needs your approval.")}</small>
                   </span>
                 </label>
                 <button
+                  type="button"
                   className="primary"
+                  disabled={policySaving}
                   onClick={async () => {
+                    if(policySaving)return;
+                    setPolicySaving(true);
                     try {
                       await api("settings?profile=" + person, {
                         method: "PUT",
-                        body: JSON.stringify({
-                          profileId: person,
-                          profile_id: person,
-                          emailPolicy: policy,
-                          policy,
-                          autoSend: false,
-                        }),
+                        body: JSON.stringify({emailPolicy:policy}),
                       });
-                      notify(
-                        "ترجیح ذخیره شد؛ ارسال خودکار تا اتصال و پیکربندی فعال نیست",
-                      );
+                      if(isCurrent())notify(t("ترجیح مکاتبه ذخیره شد.","Correspondence preference saved."));
                     } catch (e) {
-                      notify(e.message);
+                      if(isCurrent())notify(t("تأیید ذخیره از سرور نرسید. ترجیح را دوباره بررسی کنید.","The server did not confirm the save. Check the preference again.")+(e.status?' ('+e.status+')':''));
+                    } finally {
+                      if(isCurrent())setPolicySaving(false);
                     }
                   }}
                 >
-                  ذخیرهٔ ترجیح <Check size={17} />
+                  {policySaving?t("در حال ذخیره…","Saving…"):t("ذخیرهٔ ترجیح","Save preference")} <Check size={17} />
                 </button>
                 <div className="agent-note">
                   {cloud

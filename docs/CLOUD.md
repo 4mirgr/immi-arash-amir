@@ -14,7 +14,7 @@
 - `GET /api/bootstrap` → `{mode:'cloud',currentProfileId,profileId,profiles:[ownProfile],clinics,settings,stations,integrations}`.
 - `GET /api/clinics`, `/api/profiles`, `/api/stations`, `/api/drafts`, `/api/settings` preserve the local UI shapes; profiles/drafts/settings are owner-scoped. Contact listing is capped at 20,000 records and batch-fetched in pages of 1,000; imported contacts remain unverified leads.
 - `POST /api/drafts` → same `{profileId,clinicIds,subject,body}` shape, persisted with the authenticated owner. It only creates `status:'draft'`.
-- `PUT /api/settings` stores bounded typed preferences. `auto_after_connection` is a preference, never an active sender.
+- `PUT /api/settings` stores bounded typed preferences. `auto_after_connection` records a preference for the default template. Each send still requires its own reviewed approval. The database adapter acknowledges successful bodyless writes requested with `return=minimal`, including empty HTTP 201 responses. This also applies to saved drafts and default version selections.
 
 Cloud endpoints also support immutable CV snapshots and mail presets:
 

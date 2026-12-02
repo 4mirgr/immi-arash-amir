@@ -9,7 +9,7 @@ import {MixedText} from './mixed-text';
 import {dualCalendarInstant} from './calendar-result-dates.mjs';
 import './gp-application-workspace.css';
 import {FloatingSendDock} from './send-action-dock';
-import {gpPreparationFailure} from './gp-preparation-error.mjs';
+import {gpPreparationFailure,gpPreparationRequest} from './gp-preparation-error.mjs';
 
 const ID=/^opp_[a-f0-9]{32}$/;
 const stageLabels={clinic_identified:'کلینیک پیدا شد',contact_identified:'مسئول و راه تماس مشخص شد',supervision_confirmed:'پاسخ دربارهٔ نظارت دریافت شد',position_documents:'مدارک سمت را دریافت کرده‌ام',application_ready:'پرونده برای بررسی نهایی آماده است'};
@@ -54,6 +54,7 @@ function OwnedGpApplicationWorkspace({person,opportunity,opportunityId,notify=()
  const language=useInterfaceLanguage(),t=(fa,en)=>language==='en'?en:fa,compactRoot=useRef(null),compactReview=useRef(null);
  const base='gp-applications/'+opportunityId+'/package',flow='gp-workflow/opportunities/'+opportunityId+'?profile='+person;
  const mounted=useRef(true),requests=useRef({initial:0,package:0,mutation:0}),lock=useRef(false),restoreSelection=useRef(true);
+ const preparations=useRef({load:null,generate:null}),preparationScope=useRef('');
  const [started,setStarted]=useState(false),[loading,setLoading]=useState(true),[pending,setPending]=useState(''),[error,setError]=useState(''),[retryPreparation,setRetryPreparation]=useState(false);
  const [versions,setVersions]=useState([]),[cvId,setCvId]=useState(''),[variant,setVariant]=useState(['auto','A','B','C'].includes(initialSelection?.variant)?initialSelection.variant:'auto'),[record,setRecord]=useState(null),[generated,setGenerated]=useState(false);
  const [connectionId,setConnectionId]=useState(''),[connectionChecked,setConnectionChecked]=useState(false);
@@ -61,6 +62,7 @@ function OwnedGpApplicationWorkspace({person,opportunity,opportunityId,notify=()
  const [editorState,setEditorState]=useState(null);
  const [goalMode,setGoalMode]=useState('pesci_readiness'),[savedGoal,setSavedGoal]=useState('pesci_readiness'),[workflow,setWorkflow]=useState(null),[stage,setStage]=useState('clinic_identified'),[note,setNote]=useState(''),[evidenceUrl,setEvidenceUrl]=useState(''),[stageConfirmed,setStageConfirmed]=useState(false);
  const packageKey=cvId+':'+variant,visible=record?.key===packageKey?record.data:null;
+ preparationScope.current=packageKey;
  const valid=(channel,seq)=>mounted.current&&requests.current[channel]===seq;
  const editorScope=JSON.stringify([person,opportunityId,packageKey,clinicQuote,cvQuote,connectionId,subjectIndex,visible?.body||visible?.previewBody||'',visible?.editedDraftId||'']);
  const manualSelection=visible?.restoredSelection;
@@ -82,26 +84,31 @@ function OwnedGpApplicationWorkspace({person,opportunity,opportunityId,notify=()
    if(results[2].status==='fulfilled'){const item=results[2].value;if(item.opportunityId===opportunityId){setWorkflow(item);setStage(item.stage||'clinic_identified');setNote(item.note||'');setEvidenceUrl(item.evidenceUrl||'');}else messages.push('شناسهٔ پروندهٔ دریافت‌شده همخوان نیست.');}else messages.push('وضعیت پیگیری دریافت نشد.');
    setError(messages.join(' '));setStarted(true);setLoading(false);
   });
-  return()=>{mounted.current=false;for(const key of Object.keys(requests.current))requests.current[key]++;lock.current=false;};
+  return()=>{mounted.current=false;for(const key of Object.keys(requests.current))requests.current[key]++;for(const attempt of Object.values(preparations.current))attempt?.controller.abort();lock.current=false;};
  },[]);
  async function loadPackage(){
-  const seq=++requests.current.package,key=packageKey;setLoading(true);setGenerated(false);setRetryPreparation(false);setError('');
+  const seq=++requests.current.package,key=packageKey,controller=new AbortController();
+  preparations.current.load?.controller.abort();preparations.current.generate?.controller.abort();
+  const attempt={key,controller};preparations.current.load=attempt;
+  const current=()=>valid('package',seq)&&preparationScope.current===key&&!controller.signal.aborted&&preparations.current.load===attempt;
+  setLoading(true);setGenerated(false);setRetryPreparation(false);setError('');
   try{
-   let result=await api(base+'?profile='+person+'&variant='+variant+(cvId?'&cvVersionId='+encodeURIComponent(cvId):''));
-   if(!valid('package',seq))return;
+   let result=await gpPreparationRequest(signal=>api(base+'?profile='+person+'&variant='+variant+(cvId?'&cvVersionId='+encodeURIComponent(cvId):''),{signal}),{signal:controller.signal});
+   if(!current())return;
    if(result.profileId!=='arash'||result.opportunityId!==opportunityId)throw Error('بستهٔ دریافت‌شده متعلق به این پرونده نیست.');
-   setClinicQuote('');setCvQuote('');setClinicChecked(false);setCvChecked(false);setConnectionId('');setConnectionChecked(false);setSubjectIndex(0);
    const restore=restoreSelection.current&&initialSelection?.cvVersionId===cvId?initialSelection:null;
-   let restored=null;
+   let restored=null,restoredGenerated=false;
    if(restore&&/^gpedit_[a-f0-9]{32}$/.test(restore.editedDraftId||'')){
     try{
-     const saved=await api('gp-writing/'+opportunityId+'/restore-edit?profile='+person,{method:'POST',body:JSON.stringify({editedDraftId:restore.editedDraftId})});
-     if(!valid('package',seq))return;
+     const saved=await gpPreparationRequest(signal=>api('gp-writing/'+opportunityId+'/restore-edit?profile='+person,{method:'POST',body:JSON.stringify({editedDraftId:restore.editedDraftId}),signal}),{signal:controller.signal});
+     if(!current())return;
      if(saved.profileId!=='arash'||saved.opportunityId!==opportunityId||saved.cvVersionId!==cvId||saved.editedDraftId!==restore.editedDraftId)throw Error('edited_letter_context_changed');
-     result=saved;restored=saved.restoredSelection||null;setGenerated(!saved.ownerEditNeedsReview);
-    }catch(e){if(!valid('package',seq))return;setError(t('نسخهٔ ذخیره‌شده با اطلاعات فعلی قابل استفاده نیست؛ نامهٔ تازه نمایش داده می‌شود.','The saved version no longer matches the current information. A fresh letter is shown.'));}
+     result=saved;restored=saved.restoredSelection||null;restoredGenerated=!saved.ownerEditNeedsReview;
+    }catch(e){if(!current())return;if(gpPreparationFailure(e,language==='en'))throw e;setError(t('نسخهٔ ذخیره‌شده با اطلاعات فعلی قابل استفاده نیست؛ نامهٔ تازه نمایش داده می‌شود.','The saved version no longer matches the current information. A fresh letter is shown.'));}
    }
-   setRecord({key,data:result});
+   if(!current())return;
+   setClinicQuote('');setCvQuote('');setClinicChecked(false);setCvChecked(false);setConnectionId('');setConnectionChecked(false);setSubjectIndex(0);
+   setRecord({key,data:result});setGenerated(restoredGenerated);
    const suggested=result.suggestedSelection||{},chosen=restored||restore||{};
    const restoredClinic=array(result.clinicEvidenceCandidates).some(item=>text(item)===chosen.clinicQuote)?chosen.clinicQuote:suggested.clinicQuote;
    const restoredCv=array(result.cvEvidenceCandidates).some(item=>text(item)===chosen.cvQuote)?chosen.cvQuote:suggested.cvQuote;
@@ -111,17 +118,32 @@ function OwnedGpApplicationWorkspace({person,opportunity,opportunityId,notify=()
    if(Number.isInteger(index)&&index>=0&&index<3)setSubjectIndex(index);
    if(chosen.connectionId&&array(result.connectionCandidates).some(item=>item.id===chosen.connectionId))setConnectionId(chosen.connectionId);
    restoreSelection.current=false;
-  }catch(e){if(valid('package',seq)){const preparationMessage=gpPreparationFailure(e,language==='en');setRetryPreparation(preparationMessage?'load':false);setError(preparationMessage||explain(e.message)||'بستهٔ درخواست دریافت نشد.');}}
-  finally{if(valid('package',seq))setLoading(false);}
+  }catch(e){if(current()){const preparationMessage=gpPreparationFailure(e,language==='en');setRetryPreparation(preparationMessage?'load':false);setError(preparationMessage||explain(e.message)||'بستهٔ درخواست دریافت نشد.');}}
+  finally{if(current())setLoading(false);if(preparations.current.load===attempt)preparations.current.load=null;}
  }
- useEffect(()=>{if(started)loadPackage();},[started,packageKey]);
+ useEffect(()=>{if(started)loadPackage();return()=>{for(const attempt of Object.values(preparations.current))if(attempt?.key===packageKey)attempt.controller.abort();};},[started,packageKey]);
  async function mutate(kind,operation){
   if(lock.current)return;lock.current=true;setPending(kind);setError('');if(kind==='generate')setRetryPreparation(false);const seq=++requests.current.mutation;
   try{await operation(()=>valid('mutation',seq));}catch(e){if(valid('mutation',seq)){const preparationMessage=kind==='generate'?gpPreparationFailure(e,language==='en'):null;if(kind==='generate')setRetryPreparation(preparationMessage?'generate':false);setError(preparationMessage||explain(e.message)||'درخواست کامل نشد.');}}finally{if(valid('mutation',seq)){lock.current=false;setPending('');}}
  }
  const packageOptions=()=>({variant:variantValue,cvVersionId:cvId,clinicQuote,cvQuote,confirmCvQuote:true,...(connectionId&&connectionChecked?{connectionId,confirmConnection:true}:{})});
  const mailSelection=()=>({...packageOptions(),subjectIndex,templateName:visible?.templateName,...(generated&&visible?.refinementId?{refinementId:visible.refinementId}:{}),...(generated&&manualSourceMatches&&!manualSubjectChanged&&visible?.editedDraftId?{editedDraftId:visible.editedDraftId}:{})});
- async function generate(continueToMail=false){if(!canGenerate||!visible||editorDirty||editorBusy)return;await mutate('generate',async active=>{const result=await api(base+'?profile='+person,{method:'POST',body:JSON.stringify(packageOptions())});if(!active())return;if(result.profileId!=='arash'||result.opportunityId!==opportunityId)throw Error('بستهٔ دریافت‌شده متعلق به این پرونده نیست.');setRecord({key:packageKey,data:result});setGenerated(true);if(continueToMail===true&&result.readyForReview&&onOpenMail){onOpenMail({...packageOptions(),subjectIndex,templateName:result.templateName});return;}notify('نامهٔ اختصاصی آماده شد؛ متن و مدارک را پیش از ارسال بازبینی کنید.');});}
+ async function generate(continueToMail=false){
+  if(!canGenerate||!visible||editorDirty||editorBusy||lock.current)return;
+  const key=packageKey,controller=new AbortController(),attempt={key,controller};preparations.current.generate=attempt;
+  await mutate('generate',async active=>{
+   const current=()=>active()&&preparationScope.current===key&&!controller.signal.aborted&&preparations.current.generate===attempt;
+   try{
+    const result=await gpPreparationRequest(signal=>api(base+'?profile='+person,{method:'POST',body:JSON.stringify(packageOptions()),signal}),{signal:controller.signal});
+    if(!current())return;
+    if(result.profileId!=='arash'||result.opportunityId!==opportunityId)throw Error('بستهٔ دریافت‌شده متعلق به این پرونده نیست.');
+    setRecord({key,data:result});setGenerated(true);
+    if(continueToMail===true&&result.readyForReview&&onOpenMail){onOpenMail({...packageOptions(),subjectIndex,templateName:result.templateName});return;}
+    notify('نامهٔ اختصاصی آماده شد؛ متن و مدارک را پیش از ارسال بازبینی کنید.');
+   }catch(error){if(current())throw error;}
+   finally{if(preparations.current.generate===attempt)preparations.current.generate=null;}
+  });
+ }
  async function saveGoal(){await mutate('goal',async active=>{const result=await api('gp-workflow/settings?profile='+person,{method:'POST',body:JSON.stringify({goalMode})});if(!active())return;setSavedGoal(result.goalMode);onGoalChanged?.(result);notify('اولویت پیگیری این حساب ذخیره شد؛ شرایط ثبت و Medicare همچنان بررسی می‌شوند.');});}
  async function saveStage(){if(!stageConfirmed||upperStage&&note.trim().length<12)return;await mutate('stage',async active=>{const result=await api(flow,{method:'POST',body:JSON.stringify({stage,note:note.trim(),...(evidenceUrl.trim()?{evidenceUrl:evidenceUrl.trim()}:{}),confirm:true})});if(!active())return;if(result.opportunityId!==opportunityId)throw Error('شناسهٔ پاسخ پیگیری همخوان نیست.');setWorkflow(result);setStageConfirmed(false);onWorkflowChanged?.(result);notify('گزارش پیگیری شما ذخیره شد؛ تأیید رسمی یا تغییر رزومه نیست.');});}
  async function installTemplates(){await mutate('install',async active=>{await api('gp-applications/templates?profile='+person,{method:'POST',body:'{}'});if(active())notify('قالب‌های پایهٔ ناموجود اضافه شدند؛ پیش‌فرض تغییر نکرد.');});}

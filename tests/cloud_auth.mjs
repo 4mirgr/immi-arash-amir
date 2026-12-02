@@ -4,8 +4,9 @@ import {createHandler} from '../cloud/worker.mjs';
 const env={SUPABASE_URL:'https://example.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test'};
 const request=(path,options={})=>new Request('https://immi.example'+path,{...options,headers:{Authorization:'Bearer valid-token',...options.headers}});
 const response=(data,status=200)=>new Response(status===204?null:JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
-function mock({member='arash',userStatus=200}={}) {
+function mock({member='arash',userStatus=200,minimalStatus=204,initialSettings=null}={}) {
   const calls=[];
+  let settings=initialSettings;
   const fetcher=async(url,options)=>{
     calls.push({url,options});
     assert.equal(options.headers.Authorization,'Bearer valid-token');
@@ -15,7 +16,11 @@ function mock({member='arash',userStatus=200}={}) {
     if(url.includes('/rpc/immi_dataset_revision'))return response('2026-11-03T10:00:00+00:00');
     if(url.includes('immi_profiles'))return response([{data:{id:member,cvText:'own private CV'}}]);
     if(url.includes('immi_clinics'))return response([]);
-    if(options.method==='POST')return response(null,204);
+    if(url.includes('immi_settings')){
+      if(options.method!=='POST')return response(settings?[{data:settings}]:[]);
+      settings=JSON.parse(options.body).data;
+    }
+    if(options.method==='POST')return new Response(minimalStatus===204?null:'',{status:minimalStatus});
     return response([]);
   };
   return {calls,handle:createHandler(fetcher)};
@@ -46,6 +51,23 @@ test('draft is permanently draft with server-selected owner',async()=>{
 });
 test('invalid settings are rejected, preference does not activate integrations',async()=>{
   const m=mock();const res=await m.handle(request('/api/settings',{method:'PUT',body:JSON.stringify({emailPolicy:'send_now'})}),env);assert.equal(res.status,400);assert.equal(m.calls.filter(c=>c.options.method==='POST').length,0);
+});
+test('a bodyless PostgREST 201 acknowledges the saved correspondence preference',async()=>{
+  const m=mock({minimalStatus:201,initialSettings:{emailPolicy:'approval_required',defaultTemplate:'existing',notifications:true}});
+  const result=await m.handle(request('/api/settings?profile=arash',{method:'PUT',body:JSON.stringify({emailPolicy:'auto_after_connection'})}),env);
+  const expected={emailPolicy:'auto_after_connection',defaultTemplate:'existing',notifications:true};
+  assert.equal(result.status,200);assert.deepEqual(await result.json(),expected);
+  const writes=m.calls.filter(call=>call.options.method==='POST');
+  assert.equal(writes.length,1);assert.match(writes[0].url,/\/immi_settings\?on_conflict=profile_id$/);
+  assert.deepEqual(JSON.parse(writes[0].options.body),{profile_id:'arash',user_id:'owner-123',data:expected});
+  assert.deepEqual(await(await m.handle(request('/api/settings?profile=arash'),env)).json(),expected);
+});
+test('bodyless PostgREST 201 acknowledges a saved draft without invoking transport',async()=>{
+  const m=mock({minimalStatus:201});
+  const result=await m.handle(request('/api/drafts?profile=arash',{method:'POST',body:JSON.stringify({clinicIds:[],subject:'Synthetic subject',body:'Synthetic draft'})}),env);
+  assert.equal(result.status,201);assert.equal((await result.json()).status,'draft');
+  const writes=m.calls.filter(call=>call.options.method==='POST');
+  assert.equal(writes.length,1);assert.match(writes[0].url,/\/immi_drafts$/);
 });
 test('CV snapshot forbids client supplied content before RPC',async()=>{
   const m=mock();const res=await m.handle(request('/api/cv/versions',{method:'POST',body:JSON.stringify({name:'my CV',text:'invented achievement'})}),env);assert.equal(res.status,400);assert.equal(m.calls.some(c=>c.url.includes('/rpc/')),false);
