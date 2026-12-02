@@ -96,7 +96,7 @@ class Scenario:
             self.reads["mail"] += 1
             if self.quota:
                 return self.limit(route)
-            return route.fulfill(json={"items": [{"id": OPPORTUNITY, "clinicName": self.owner + " Coastal Practice", "title": "GP enquiry", "receivedAt": "2026-11-21T11:00:00Z", "status": "suggested", "unread": False, "sourceUrl": "https://clinic.example.invalid/", "draft": proposal(), "fit": {"priority": "review"}}], "unreadCount": 0, "more": False})
+            return route.fulfill(json={"bucket": "ready", "items": [{"bucket": "ready", "id": OPPORTUNITY, "clinicName": self.owner + " Coastal Practice", "title": "GP enquiry", "receivedAt": "2026-11-21T11:00:00Z", "status": "suggested", "unread": False, "sourceUrl": "https://clinic.example.invalid/", "draft": proposal(), "fit": {"priority": "review"}}], "unreadCount": 0, "more": False})
         self.writes.append(path)
         if path.endswith("/prepare"):
             return route.fulfill(json=proposal())

@@ -41,7 +41,7 @@ def route(request):
         secondary = query.get('mailbox') == ['secondary']
         data = {'configured': True, 'connected': not secondary, 'email': who+'@example.invalid' if not secondary else None, 'capabilities': {'gmailRead': True, 'gmailSend': True}}
     elif path == '/api/google/mail-opportunities' and scenario != 'mail_error':
-        data = {'items': [{'id': 'mop_'+'a'*32, 'title': 'Synthetic GP role', 'clinicName': 'Synthetic Practice', 'status': 'suggested', 'unread': True, 'receivedAt': '2026-11-19T01:00:00Z', 'fit': {}, 'draft': {}}], 'unreadCount': 27, 'more': False}
+        data = {'bucket': 'ready', 'items': [{'bucket': 'ready', 'id': 'mop_'+'a'*32, 'title': 'Synthetic GP role', 'clinicName': 'Synthetic Practice', 'status': 'suggested', 'unread': True, 'receivedAt': '2026-11-19T01:00:00Z', 'fit': {}, 'draft': {}}], 'unreadCount': 27, 'more': False}
     elif path == '/api/opportunities' and scenario != 'opportunity_error':
         data = {'opportunities': [], 'total': 0}
     elif path == '/api/opportunities/sources':

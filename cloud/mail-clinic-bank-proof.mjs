@@ -1,6 +1,6 @@
 // Adapt this owner's actually-read clinic cache into the minimum evidence for
 // an initial enquiry. Imported names/addresses alone never supply publication.
-import {assessMailOutreachEvidence,inferMailLeadEmployerName,normalizeMailClinicName,mailEmployerPublicURL,mailLeadPublicURL,isMailEmploymentBoard,mailEmployerIdentityEvidence,mailPublishedEmail,MAIL_LEAD_DISCOVERY_VERSION,MAIL_PUBLIC_EVIDENCE_MAX_AGE} from './mail-lead-discovery.mjs';
+import {assessMailOutreachEvidence,assessGeneralMailOutreachEvidence,inferMailLeadEmployerName,normalizeMailClinicName,mailEmployerPublicURL,mailLeadPublicURL,isMailEmploymentBoard,mailEmployerIdentityEvidence,mailPublishedEmail,MAIL_LEAD_DISCOVERY_VERSION,MAIL_PUBLIC_EVIDENCE_MAX_AGE} from './mail-lead-discovery.mjs';
 import {extractClinicResearchStatements} from './clinic-research-context.mjs';
 import {mergeClinicSourceRestrictions} from './clinic-source-restrictions.mjs';
 
@@ -24,6 +24,7 @@ export function applyOwnedMailClinicBankProof(candidate,rows,{rootOwnerId,now=Da
  });
  // Exact names on different sites are ambiguous, even if only one has email.
  if(new Set(matches.map(row=>host(row.url))).size!==1||!source&&matches.some(row=>Number(row.name_domain_count)>1))return candidate;
+ let general=null;
  for(const row of matches.sort((a,b)=>stamp(b.last_success_at||b.read_at)-stamp(a.last_success_at||a.read_at))){
   const result=row.result||parse(row.result_json),official=mailEmployerPublicURL(result.sourceURL||row.url),at=row.last_success_at||row.read_at;
   if(!['public_contacts_found','public_page_read'].includes(row.status)||!official||host(official)!==host(row.url)||!fresh(at,now)||!readOK(result.sourceStatus)||!readOK(result.lastAttempt?.status)||!fresh(result.lastAttempt?.readAt,now))continue;
@@ -38,7 +39,7 @@ export function applyOwnedMailClinicBankProof(candidate,rows,{rootOwnerId,now=Da
   const facts=(Array.isArray(result.research?.facts)?result.research.facts:[]).filter(fact=>['services','team','training','recruitment'].includes(fact?.category)&&proved(fact.sourceURL,fact.readAt)&&typeof fact.text==='string'&&!badText.test(fact.text));
   const clinicalSource=mailEmployerPublicURL(result.clinicalSourceURL),clinicalAt=result.clinicalReadAt;
   if(clinicalSource&&proved(clinicalSource,clinicalAt))for(const fact of extractClinicResearchStatements(result.clinicalText||'',result.title,12))if(!facts.some(item=>item.text===fact.text))facts.push({...fact,sourceURL:clinicalSource,readAt:clinicalAt});
-  if(!contacts.length||!facts.length)continue;
+  if(!contacts.length)continue;
   // A later failed employer reading remains authoritative. A successful new
   // bank observation can clear an older failure, retaining its prior receipt.
   const failedAt=stamp(candidate.sourceUnavailableAt),original=candidate.research?.originalAdvertisement,failedOriginal=mailLeadPublicURL(original?.sourceURL)||(original?.sourceURL===candidate.sourceUrl&&isMailEmploymentBoard(original.sourceURL)?original.sourceURL:null),jobOnlyFailure=Number.isFinite(failedAt)&&stamp(original?.readAt)>=failedAt&&failedOriginal&&failedOriginal!==official&&!readOK(original.status)&&![...contacts.map(contact=>contact.sourceURL),...facts.map(fact=>fact.sourceURL)].includes(failedOriginal);
@@ -48,8 +49,9 @@ export function applyOwnedMailClinicBankProof(candidate,rows,{rootOwnerId,now=Da
   const applies=item=>sameRole(item)||item.scope==='clinic_policy'&&mailEmployerPublicURL(item.sourceURL)&&host(item.sourceURL)===host(official);
   const relevant=cachedRestrictions.filter(applies),priorRoleRestrictions=cachedRestrictions.filter(item=>!applies(item));
   const restrictions=[...new Map([...(Array.isArray(candidate.sourceRestrictions)?candidate.sourceRestrictions:[]),...relevant].map(item=>[item.code+'\n'+item.sourceURL,item])).values()].slice(0,24),publicationClosed=candidate.publicationClosed===true||restrictions.some(item=>['source_applications_closed','source_deadline_expired'].includes(item.code));
-  const next={...candidate,clinicName:name,applicationSourceVerified:false,publicationBasis:'clinic_enquiry_unverified_vacancy',sourceUnavailable:unavailable,sourceRestrictions:restrictions,priorRoleRestrictions,sourceReviewRequired:candidate.sourceReviewRequired===true||restrictions.length>0,publicationClosed,recipient:contacts[0].value,recipients:[...new Set(contacts.map(contact=>contact.value))],contactBasis:{kind:'source_published_bank_contact',sourceUrl:contacts[0].sourceURL,readAt:contacts[0].readAt},clinicalFacts:facts.map(fact=>fact.text),clinicalFactBasis:'source_published_statement',clinicalSourceUrl:facts[0].sourceURL,research,researchStatus:'minimum_clinic_evidence',researchReadAt:at,overlap:{status:'verified_own_bank_match',leadId:row.id,url:row.url,readAt:at}};
-  if(assessMailOutreachEvidence(next,{now}).verified)return next;
+  const next={...candidate,clinicName:name,applicationSourceVerified:false,publicationBasis:'clinic_enquiry_unverified_vacancy',sourceUnavailable:unavailable,sourceRestrictions:restrictions,priorRoleRestrictions,sourceReviewRequired:candidate.sourceReviewRequired===true||restrictions.length>0,publicationClosed,recipient:contacts[0].value,recipients:[...new Set(contacts.map(contact=>contact.value))],contactBasis:{kind:'source_published_bank_contact',sourceUrl:contacts[0].sourceURL,readAt:contacts[0].readAt},clinicalFacts:facts.map(fact=>fact.text),clinicalFactBasis:facts.length?'source_published_statement':null,clinicalSourceUrl:facts[0]?.sourceURL||null,research,researchStatus:facts.length?'minimum_clinic_evidence':'published_clinic_contact',researchReadAt:at,overlap:{status:'verified_own_bank_match',leadId:row.id,url:row.url,readAt:at}};
+  if(facts.length&&assessMailOutreachEvidence(next,{now}).verified)return next;
+  if(!general&&assessGeneralMailOutreachEvidence(next,{now}).verified)general=next;
  }
- return candidate;
+ return general||candidate;
 }

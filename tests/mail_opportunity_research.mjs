@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {dispatchMailOpportunityResearch as dispatch,mailResearchURL,assessMailResearchSource} from '../cloud/mail-opportunity-research.mjs';
 import {prepareMailOpportunityDraft,prepareOwnedMailOpportunity,getOwnedMailOpportunityContext} from '../cloud/mail-opportunities.mjs';
-import {hasFreshMailPublicEmployerEvidence,inferMailLeadEmployerName,mailPublicEmployerHints,selectMailEmployerLinks,discoverMailClinicSocialLinks,verifiedMailApplicationURL} from '../cloud/mail-lead-discovery.mjs';
+import {assessGeneralMailOutreachEvidence,hasFreshMailPublicEmployerEvidence,inferMailLeadEmployerName,mailPublicEmployerHints,selectMailEmployerLinks,discoverMailClinicSocialLinks,verifiedMailApplicationURL,MAIL_LEAD_DISCOVERY_VERSION} from '../cloud/mail-lead-discovery.mjs';
 import {buildMailPublicJobLead} from '../cloud/mail-public-job-headline.mjs';
 
 const NOW=Date.parse('2026-11-18T09:00:00Z'),OWNER='11111111-1111-4111-8111-111111111111',OTHER='22222222-2222-4222-8222-222222222222';
@@ -82,6 +82,38 @@ test('a fresh page without old published contacts or clinic facts does not renew
  const f=fixture();f.seed(1,{data:{recipient:'old@clinic.example.org',recipients:['old@clinic.example.org'],contactBasis:{kind:'source_published_research_contact',sourceUrl:origin+'/old-contact'},clinicalFacts:[clinical],clinicalFactBasis:'source_published_statement',research:{validUntil:NOW-1}}});
  const plain=async(url)=>new URL(url).pathname==='/robots.txt'?new Response('',{status:404}):new Response(html('<p>Opening hours are 9 am to 5 pm.</p>'),{headers:{'Content-Type':'text/html'}});
  const result=await dispatch(f.env,{...f.options,fetcher:plain});assert.equal(result.draftReady,false);const data=JSON.parse(f.db.prepare('SELECT data_json FROM private_mail_opportunities').get().data_json);assert.deepEqual(data.recipients,[]);assert.equal(data.contactBasis,null);assert.deepEqual(data.clinicalFacts,[]);
+});
+
+test('a contact-only public reading prepares a general enquiry only once five days have passed',async()=>{
+ const day=86400000;
+ for(const age of [5*day-1,5*day]){
+  const f=fixture(),row=f.seed(1,{source_url:origin+'/',created_at:NOW-age,received_at:NOW-6*day,data:{sourceUrl:origin+'/'}});
+  const fetcher=async url=>new URL(url).pathname==='/robots.txt'?new Response('',{status:404}):new Response(html('<h1>'+clinic+'</h1><p>Office contact: office@clinic.example.org.</p>'),{headers:{'Content-Type':'text/html'}});
+  const result=await dispatch(f.env,{...f.options,fetcher});assert.equal(result.status,'read');
+  const saved=f.db.prepare('SELECT * FROM private_mail_opportunities WHERE id=?').get(row.id),data=JSON.parse(saved.data_json),draft=JSON.parse(saved.draft_json);
+  assert.deepEqual(data.clinicalFacts,[]);
+  assert.equal(hasFreshMailPublicEmployerEvidence(data,{now:NOW}),false);
+  assert.equal(assessGeneralMailOutreachEvidence(data,{now:NOW}).verified,true);
+  const ready=age===5*day;
+  assert.equal(result.draftReady,ready,JSON.stringify(draft.missing));
+  assert.equal(draft.outreachMode==='general_enquiry',ready);
+  if(ready){assert.match(draft.body,/ask whether you would consider a general practitioner/);assert.match(draft.emailBody,/attached my CV and cover letter/);}
+  assert.equal(saved.notification_eligible,0);
+  assert.equal(f.db.prepare('SELECT next_attempt_at FROM private_mail_opportunity_research WHERE opportunity_id=?').get(row.id).next_attempt_at,NOW+day);
+ }
+});
+
+test('research refresh reserves oldest-due turns while prioritizing usable evidence on intervening turns',async()=>{
+ const f=fixture(),day=86400000,fair=NOW-NOW%(8*60000)+8*60000;
+ const unknown=f.seed(1,{created_at:NOW-8*day,received_at:NOW-8*day});
+ const contact=f.seed(2,{created_at:NOW-7*day,received_at:NOW-7*day});
+ const ready=f.seed(3,{created_at:NOW-6*day,received_at:NOW-6*day});
+ const ledgers=f.db.prepare("INSERT INTO private_mail_opportunity_research(opportunity_id,owner_id,google_sub,status,next_attempt_at,source_updated_at,receipt_json) VALUES(?,?,?,'read',?,?,?)");
+ for(const [row,receipt] of [[contact,{contacts:1}],[ready,{contacts:1,draftReady:true}]])ledgers.run(row.id,OWNER,'arash-sub',NOW-1000,row.updated_at,JSON.stringify({...receipt,discoveryVersion:MAIL_LEAD_DISCOVERY_VERSION}));
+ const last=()=>f.db.prepare('SELECT opportunity_id FROM private_mail_opportunity_research ORDER BY last_read_at DESC LIMIT 1').get().opportunity_id;
+ assert.equal((await dispatch(f.env,{...f.options,now:fair+120000})).status,'read');assert.equal(last(),ready.id);
+ assert.equal((await dispatch(f.env,{...f.options,now:fair+240000})).status,'read');assert.equal(last(),contact.id);
+ assert.equal((await dispatch(f.env,{...f.options,now:fair+480000})).status,'read');assert.equal(last(),unknown.id);
 });
 
 test('published but owner-suppressed contacts cannot become a ready-to-email recommendation',async()=>{

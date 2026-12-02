@@ -7,7 +7,7 @@ import {normalizeMessage} from '../cloud/google-mail.mjs';
 import {ingestMailOpportunities,prepareOwnedMailOpportunity,handleMailOpportunitiesRequest,getOwnedMailOpportunityContext} from '../cloud/mail-opportunities.mjs';
 import {handleMailOpportunityEditsRequest} from '../cloud/mail-opportunity-edits.mjs';
 import {handleMailOpportunitySendRequest} from '../cloud/mail-opportunity-send.mjs';
-import {seedVerifiedMailOpportunity} from './helpers/mail_opportunity_fixture.mjs';
+import {seedVerifiedMailOpportunity,withPublicEmployerEvidence} from './helpers/mail_opportunity_fixture.mjs';
 
 const owner='11111111-1111-4111-8111-111111111111',other='44444444-4444-4444-8444-444444444444',cv1='22222222-2222-4222-8222-222222222222',cv2='33333333-3333-4333-8333-333333333333';
 const origin='https://app.example.invalid',scopes=['https://www.googleapis.com/auth/gmail.readonly','https://www.googleapis.com/auth/gmail.send'];
@@ -19,7 +19,7 @@ const raw=id=>({id,threadId:'thread_'+id,internalDate:String(Date.now()-60000),l
 
 async function fixture(){
  const db=new DatabaseSync(':memory:');
- for(const file of ['google-schema.sql','google-send-schema.sql','mail-automation-schema.sql','mail-automation-scheduler-schema.sql','clinic-bank-schema.sql','mail-opportunities-schema.sql','gp-letter-edits-schema.sql'])db.exec(readFileSync(new URL('../cloud/'+file,import.meta.url),'utf8'));
+ for(const file of ['google-schema.sql','google-send-schema.sql','mail-automation-schema.sql','mail-automation-scheduler-schema.sql','clinic-bank-schema.sql','mail-opportunities-schema.sql','mail-opportunity-research-schema.sql','gp-letter-edits-schema.sql'])db.exec(readFileSync(new URL('../cloud/'+file,import.meta.url),'utf8'));
  const counts={queries:0,http:0,sends:0},state={defaultId:null,beforeBatch:null,beforeClaim:null,onRead:null,sourceReads:0},versions=[{id:cv2,text:cvText+' Coordinated referrals for patients requiring specialist review.',version:2},{id:cv1,text:cvText,version:1}],messages=new Map();
  const statement=(sql,args=[])=>({_sql:sql,_args:args,bind(...values){return statement(sql,values);},async first(){counts.queries++;if(sql.startsWith("UPDATE google_send_queue SET status='sending'"))state.beforeClaim?.();return db.prepare(sql).get(...args)||null;},async all(){counts.queries++;return {results:db.prepare(sql).all(...args)};},async run(){counts.queries++;return {meta:db.prepare(sql).run(...args)};}});
  const binding={prepare:sql=>statement(sql),async batch(statements){state.beforeBatch?.();db.exec('BEGIN');try{const result=statements.map(item=>{counts.queries++;return {results:db.prepare(item._sql).all(...item._args)};});db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}}};
@@ -95,6 +95,34 @@ test('private edited receipt drives exact preview/send and an identically worded
  const stale=await f.send(id,'send',{cvVersionId:cv1,editedDraftId:saved.editedDraftId,reviewHash:preview.reviewHash,confirmSend:true});assert.equal(stale.status,409);assert.equal(f.counts.sends,0);
  const fresh=await(await f.send(id,'preview',{cvVersionId:cv1,editedDraftId:newer.editedDraftId})).json();f.reset();
  const sent=await f.send(id,'send',{cvVersionId:cv1,editedDraftId:newer.editedDraftId,recipient:fresh.recipient,reviewHash:fresh.reviewHash,confirmSend:true}),outcome=await sent.json();assert.equal(sent.status,200,JSON.stringify(outcome));assert.equal(outcome.sent,true);assert.equal(f.counts.sends,1);assert(f.counts.queries+f.counts.http+2<=50,JSON.stringify(f.counts));
+});
+test('five-day general enquiry stays out of the ready inbox, requires real research and sends its own two reviewed PDFs',async()=>{
+ const f=await fixture(),id=await f.seed(),day=86400000;
+ const row=f.db.prepare('SELECT data_json FROM private_mail_opportunities WHERE id=?').get(id);
+ const data=withPublicEmployerEvidence(JSON.parse(row.data_json),{clinicalFacts:[]});
+ f.db.prepare('UPDATE private_mail_opportunities SET data_json=?,received_at=?,created_at=? WHERE id=?').run(JSON.stringify(data),Date.now()-12*day,Date.now()-4*day,id);
+ const list=async bucket=>(await handleMailOpportunitiesRequest(new Request(origin+'/api/google/mail-opportunities?bucket='+bucket),f.env,f.context())).json();
+ const detail=async()=>(await handleMailOpportunitiesRequest(new Request(origin+'/api/google/mail-opportunities/'+id),f.env,f.context())).json();
+ assert.deepEqual((await list('ready')).items,[]);assert.equal((await list('ready')).unreadCount,0);
+ assert.deepEqual((await list('general')).items,[]);assert.equal((await detail()).bucket,'research');
+ f.db.prepare('UPDATE private_mail_opportunities SET created_at=? WHERE id=?').run(Date.now()-6*day,id);
+ assert.deepEqual((await list('general')).items,[],'old Gmail alone is insufficient without a research attempt');
+ let response=await f.send(id,'preview',{cvVersionId:cv1});assert.equal(response.status,409);
+ f.db.prepare("INSERT INTO private_mail_opportunity_research(opportunity_id,owner_id,google_sub,status,attempts,last_read_at) VALUES (?,?,'subject-primary','read',1,?)").run(id,owner,Date.now());
+ const queued=(await list('general')).items;assert.equal(queued.length,1);assert.equal(queued[0].canPrepare,true);assert.equal(queued[0].draft.readyForReview,false);
+ response=await f.send(id,'preview',{cvVersionId:cv1});const preview=await response.json();assert.equal(response.status,200,JSON.stringify(preview));
+ assert.equal(preview.outreachMode,'general_enquiry');assert.match(preview.subject,/^GP enquiry/);assert.match(preview.coverLetter,/ask whether you would consider/);assert.doesNotMatch(preview.coverLetter,/provides chronic disease|vacancy is available|sponsorship is available/i);assert.equal(preview.attachments.length,2);
+ assert.equal((await list('general')).items[0].draft.readyForReview,true);assert.deepEqual((await list('ready')).items,[]);
+ assert.equal((await f.send(id,'send',{cvVersionId:cv1,reviewHash:preview.reviewHash})).status,409);assert.equal(f.counts.sends,0);
+ f.reset();const approved={cvVersionId:cv1,recipient:preview.recipient,reviewHash:preview.reviewHash,confirmSend:true};
+ response=await f.send(id,'send',approved);const result=await response.json();assert.equal(response.status,200,JSON.stringify(result));assert.equal(result.sent,true);assert.equal(f.counts.sends,1);assert(f.counts.queries+f.counts.http+2<=50,JSON.stringify(f.counts));
+ response=await f.send(id,'send',approved);assert.equal(response.status,200);assert.equal(f.counts.sends,1,'queued receipt is never dispatched again');
+ f.db.prepare("UPDATE private_mail_opportunities SET data_json=json_set(data_json,'$.sourceUnavailable',json('true')) WHERE id=?").run(id);
+ assert.equal((await list('general')).items[0].canPrepare,false);assert.equal((await f.send(id,'send',approved)).status,409);assert.equal(f.counts.sends,1);
+ f.db.prepare("UPDATE private_mail_opportunities SET data_json=json_remove(data_json,'$.sourceUnavailable') WHERE id=?").run(id);
+ await seedVerifiedMailOpportunity(f.db,id,{profile,cvText,cvVersionId:cv1});
+ assert.deepEqual((await list('ready')).items.map(item=>item.id),[id]);
+ response=await f.send(id,'preview',{cvVersionId:cv1});assert.equal(response.status,409);assert.equal((await response.json()).error,'mail_opportunity_already_prepared_or_sent');assert.equal(f.counts.sends,1);
 });
 test('a changed source or failed atomic edit storage leaves no orphan ready artifact',async()=>{
  const f=await fixture(),id=await f.seed();

@@ -153,7 +153,7 @@ export function mailOpportunityAlertText(row){
  try{fit=JSON.parse(row.fit_json||'{}');data=JSON.parse(row.data_json||'{}');draft=row.draft_json?JSON.parse(row.draft_json):null;}catch{return null;}
  if(!fit||typeof fit!=='object'||Array.isArray(fit)||!['high','review'].includes(fit.priority)||['restricted','negative'].includes(fit.level1)||['restricted','negative'].includes(fit.sponsorship)||['restricted','negative'].includes(fit.registration))return null;
  const url=privateMailLink(row),title=alertField(row.title),clinic=alertField(row.clinic_name,120),state=alertField(data.state||data.region,50);
- if(!url||!title||draft?.status!=='ready_for_review'||draft.readyForReview!==true||!MAIL_CV_ID.test(draft.cvVersionId||'')||typeof draft.subject!=='string'||!draft.subject.trim()||typeof draft.body!=='string'||draft.body.trim().length<100||!Array.isArray(draft.recipients)||!draft.recipients.length||draft.recipients.some(email=>typeof email!=='string'||!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)))return null;
+ if(!url||!title||draft?.outreachMode==='general_enquiry'||draft?.status!=='ready_for_review'||draft.readyForReview!==true||!MAIL_CV_ID.test(draft.cvVersionId||'')||typeof draft.subject!=='string'||!draft.subject.trim()||typeof draft.body!=='string'||draft.body.trim().length<100||!Array.isArray(draft.recipients)||!draft.recipients.length||draft.recipients.some(email=>typeof email!=='string'||!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)))return null;
  const supported=value=>['supported','positive'].includes(value),enquiry=draft.outreachMode==='initial_enquiry';
  const lines=[enquiry?'برای این مرکز، یک ایمیل اولیهٔ پرس‌وجوی همکاری آماده شده است.':fit.priority==='high'?'یک موقعیت مرتبط با مسیر GP شما پیدا شده که در اولویت بررسی است.':'یک موقعیت مرتبط با مسیر GP شما پیدا شده که ارزش بررسی دارد.',clinic?'مرکز: '+clinic:null,enquiry?'وجود جای خالی فعلی در این مرکز هنوز تأیید نشده است.':'موقعیت: '+title,state?'ایالت یا منطقه: '+state:null,
   !enquiry&&supported(fit.level1)?'نظارت Level 1 در متن ایمیل مطرح شده؛ ظرفیت فعلی را از مرکز تأیید می‌کنیم.':'امکان نظارت Level 1 هنوز در اطلاعات دریافتی روشن نیست.',
@@ -173,11 +173,13 @@ export async function dispatchMailOpportunityNotifications(env,{fetcher=fetch,no
  if(!exists)return {configured:true,attempted:0,status:'mail_storage_required'};
  const bot=await stmt(db,"SELECT identity_hash,registration_hash FROM telegram_bot_state WHERE id='bot'").first(),cfg=config(env);
  if(!bot||bot.identity_hash!==await hash(env.TELEGRAM_BOT_TOKEN)||bot.registration_hash!==await registrationHash(env,cfg.webhook))return {configured:true,attempted:0,status:'bot_verification_required'};
+ const alertableDraft=`CASE WHEN json_valid(o.draft_json) THEN json_extract(o.draft_json,'$.status')='ready_for_review'
+  AND json_extract(o.draft_json,'$.readyForReview')=1 AND coalesce(json_extract(o.draft_json,'$.outreachMode'),'')<>'general_enquiry' ELSE 0 END`;
  const rows=await all(db,`SELECT o.*,a.chat_id,a.enabled,a.enabled_since,a.quiet_start,a.quiet_end,a.linked_at,a.updated_at AS telegram_updated_at,a.last_dispatch_at
   FROM private_mail_opportunities o JOIN telegram_accounts a ON a.owner_id=o.root_owner_id AND a.profile_id=o.profile_id
   JOIN google_accounts g ON g.owner_id=o.owner_id AND g.profile_id=o.profile_id AND g.google_sub=o.google_sub AND g.status='connected'
   WHERE o.profile_id='arash' AND a.enabled=1 AND a.enabled_since IS NOT NULL AND o.notification_eligible=1
-  AND (CASE WHEN json_valid(o.draft_json) THEN json_extract(o.draft_json,'$.status')='ready_for_review' AND json_extract(o.draft_json,'$.readyForReview')=1 ELSE 0 END)
+  AND (${alertableDraft})
   AND o.status IN ('suggested','reviewed') AND o.received_at>0
   AND (o.received_at>=? OR CASE WHEN json_valid(o.draft_json) AND json_valid(o.data_json) THEN
    json_extract(o.draft_json,'$.outreachMode')='initial_enquiry'
@@ -223,6 +225,7 @@ export async function dispatchMailOpportunityNotifications(env,{fetcher=fetch,no
   (SELECT count(*) FROM telegram_notification_receipts WHERE owner_id=? AND created_day=?)<?
   AND EXISTS(SELECT 1 FROM private_mail_opportunities o JOIN google_accounts g ON g.owner_id=o.owner_id AND g.google_sub=o.google_sub AND g.profile_id=o.profile_id AND g.status='connected'
    WHERE o.id=? AND o.root_owner_id=? AND o.owner_id=? AND o.google_sub=? AND o.profile_id='arash' AND o.status IN ('suggested','reviewed') AND o.notification_eligible=1
+   AND (${alertableDraft})
    AND NOT EXISTS(SELECT 1 FROM mail_automation_suppressions s JOIN json_each(CASE WHEN json_valid(o.draft_json) THEN json_extract(o.draft_json,'$.recipients') ELSE '[]' END) recipient ON lower(s.email)=lower(recipient.value) WHERE s.owner_id=o.root_owner_id))
   ON CONFLICT(owner_id,event_key) DO NOTHING RETURNING *`,crypto.randomUUID(),row.owner_id,'mail_opportunity:'+candidate.id,now,createdDay(now),row.owner_id,createdDay(now),DAILY_LIMIT,candidate.id,row.owner_id,candidate.owner_id,candidate.google_sub).first();
  if(!receipt)return {configured:true,attempted:0,status:'claim_not_acquired'};

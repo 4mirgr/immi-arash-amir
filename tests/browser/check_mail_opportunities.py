@@ -20,6 +20,9 @@ workspace = tempfile.TemporaryDirectory()
 root = Path(workspace.name)
 first = "mop_" + "a" * 32
 second = "mop_" + "b" * 32
+general_ready = "mop_" + "c" * 32
+general_pending = "mop_" + "d" * 32
+researching = "mop_" + "e" * 32
 foreign = "mop_" + "f" * 32
 cv = "11111111-1111-4111-8111-111111111111"
 cv_latest = "22222222-2222-4222-8222-222222222222"
@@ -32,7 +35,7 @@ import {MailOpportunities,readMailOpportunityDeepLink} from 'REPO/src/mail-oppor
 import 'REPO/src/workspace-style.css';
 function Harness(){const[person,setPerson]=useState('arash'),[owner,setOwner]=useState('ownerA'),[focus,setFocus]=useState(()=>readMailOpportunityDeepLink(location.href));window.__owner=setOwner;window.__person=setPerson;window.__focus=setFocus;
  const primary={state:{connected:true,email:owner+'-primary@example.invalid'}},secondary={state:{connected:true,email:owner+'-secondary@example.invalid'}};
- return <div className={'app '+person+'-workspace'}><main className="main"><MailOpportunities person={person} ownerId={owner} connection={primary} secondaryConnection={secondary} focus={focus} onSettings={()=>{window.__settings=(window.__settings||0)+1;}} onUnreadCount={()=>{}}/></main></div>;
+ return <div className={'app '+person+'-workspace'}><main className="main"><MailOpportunities person={person} ownerId={owner} connection={primary} secondaryConnection={secondary} focus={focus} onSettings={()=>{window.__settings=(window.__settings||0)+1;}} onUnreadCount={(count,mailbox)=>{window.__unread={count,mailbox};}}/></main></div>;
 }createRoot(document.getElementById('root')).render(<Harness/>);
 """.replace("REPO", repo.as_posix())
 config = {"stdin": {"contents": harness, "resolveDir": str(repo), "sourcefile": "mail-opportunities.jsx", "loader": "jsx"}, "outfile": str(root / "app.js"), "bundle": True, "format": "esm", "external": ["/fonts/*"], "logLevel": "silent"}
@@ -58,18 +61,24 @@ recipients = ["manager@synthetic-clinic.example.invalid", "recruitment@synthetic
 def recipients_for(identifier):
     if identifier == first:
         return recipients
+    if identifier == general_ready:
+        return ["practice@synthetic-general.example.invalid"]
     rural = ["manager@synthetic-rural.example.invalid", "recruitment@synthetic-rural.example.invalid"]
     return [recipients[0], rural[1]] if scenario == "batch_shared" else rural
 
 
 def letter_proposal(identifier, cv_id, mailbox="primary"):
-    label = "Coastal" if identifier == first else "Rural"
+    label = "Coastal" if identifier == first else "General" if identifier == general_ready else "Rural"
     blocks = ["Dear Practice Manager,", "I am a general practitioner with verified experience and am seeking a supervised GP position.",
               "I am drawn to the " + label + " Practice team and its published community care focus.",
               "My verified clinical experience and collaborative approach would support your team. " + ("Latest CV." if cv_id == cv_latest else "Earlier CV."),
               "Please let me know a convenient time to discuss how I can support your practice.",
               "Synthetic Applicant\nEmail: applicant@example.invalid\nPhone: +61 000 000 000"]
+    if identifier == general_ready:
+        blocks[2] = "I would welcome a conversation about potential supervised GP work at your practice."
     proposal = {"readyForReview": True, "recipients": recipients_for(identifier), "subject": "Application to " + label + " Practice", "body": "\n\n".join(blocks), "cvVersionId": cv_id, "evidenceHash": "synthetic-current-source-" + identifier, "missing": [], "outreachMode": "initial_enquiry" if identifier == second else "job_application"}
+    if identifier == general_ready:
+        proposal.update(subject="GP enquiry — General Practice", outreachMode="general_enquiry")
     saved = saved_edits.get((owner, mailbox, identifier, cv_id))
     if saved:
         blocks[1], blocks[4] = saved.get("openingParagraph", blocks[1]), saved.get("closingParagraph", blocks[4])
@@ -79,14 +88,14 @@ def letter_proposal(identifier, cv_id, mailbox="primary"):
         proposal.update(readyForReview=False, ownerEditNeedsReview=True, editStatus="saved_edit_needs_review", missing=["mail_opportunity_saved_edit_requires_review"], savedEdit={"id": "moedit_" + "e" * 32, "revision": 1, "cvVersionId": cv, "subject": proposal["subject"], "clinicParagraph": "Previous owner paragraph requiring current CV review.", "valueParagraph": "Previous owner contribution requiring source review."})
     elif scenario == "inline_incomplete":
         proposal.update(readyForReview=False, missing=["needs_contact"], recipients=[])
-    elif scenario == "inline_no_body" or scenario == "inline_order" and identifier == first:
+    elif scenario == "inline_no_body":
         proposal.update(readyForReview=False, missing=["mail_opportunity_public_evidence_required"], recipients=[], body="")
     return proposal
 
 
 def reviewed_documents(proposal, recipient):
     """The final outgoing email and attachments are frozen per recipient."""
-    label = "Coastal" if "Coastal" in proposal["subject"] else "Rural"
+    label = "Coastal" if "Coastal" in proposal["subject"] else "General" if "General Practice" in proposal["subject"] else "Rural"
     cover = proposal["body"]
     short = "Dear Practice Manager,\n\nI have attached my CV and cover letter for " + label + " Practice.\n\nSynthetic Applicant\nEmail: applicant@example.invalid"
     attachments = [{"name": "Dr Arash Entezar – CV.pdf", "mimeType": "application/pdf", "hash": "1" * 64, "size": 2048}, {"name": "Dr Arash Entezar – Cover Letter – " + label + " Practice.pdf", "mimeType": "application/pdf", "hash": "2" * 64, "size": 3072}]
@@ -94,22 +103,25 @@ def reviewed_documents(proposal, recipient):
 
 
 def item(identifier, mailbox="primary"):
-    name = owner + " " + mailbox + (" Coastal Practice" if identifier == first else " Rural Practice")
-    researched = identifier == first and research_reason is None
+    suffix = {first: "Coastal Practice", second: "Rural Practice", general_ready: "General Practice", general_pending: "Contact Pending Practice", researching: "Researching Practice"}[identifier]
+    name = f"{owner} {mailbox} {suffix}"
+    bucket = "ready" if identifier in [first, second] else "research" if identifier == researching or scenario == "bucket_moved" and identifier == general_ready else "general"
+    researched = bucket == "ready" and research_reason is None
     research = {"status": "read" if researched else "queued", "verified": researched, "reason": None if researched else research_reason or "public_employer_verification_required", "checkedAt": "2026-11-18T02:00:00Z", "officialSourceUrl": "https://clinic.example.invalid/", "searchStatus": "search_not_configured", "sources": [{"url": "https://clinic.example.invalid/about", "kind": "root", "status": "read", "readAt": "2026-11-18T02:00:00Z"}, {"url": "https://www.linkedin.com/company/synthetic-practice", "kind": "public_social", "status": "discovered_not_read", "readAt": None}, {"url": "https://clinic.example.invalid/oauth/callback?code=PRIVATE_SHOULD_NOT_RENDER", "kind": "root", "status": "read", "readAt": "2026-11-18T02:00:00Z"}], "gaps": ["services_not_published", "training_not_published", "crisis_history_not_assessed", "INTERNAL_GAP_MUST_NOT_RENDER"]}
     if scenario == "source_restrictions":
         research["gaps"] = ["source_registration_restricted", "source_australian_residence_required", "source_level1_restricted", "source_sponsorship_restricted", "source_supervision_restricted", "source_img_restricted", "source_applications_closed", "source_deadline_expired"]
-    return {"id": identifier, "title": "General practitioner; supervision needs confirmation", "clinicName": name, "sourceUrl": "https://clinic.example.invalid/careers", "receivedAt": "2026-11-18T02:00:00Z", "mailbox": mailbox, "sourceKind": "linkedin_alert", "status": "suggested", "unread": True, "fit": {"priority": "high", "level1": "unknown", "sponsorship": "unknown", "pesci": "unknown"}, "draft": letter_proposal(identifier, cv_latest, mailbox) if scenario in ["inline_cached", "inline_order"] else {"status": "not_prepared"}, "research": research, "outreachMode": "initial_enquiry" if scenario.startswith("inline") and identifier == second else "job_application" if scenario.startswith("inline") else None, "provenance": {"gmailId": "syntheticMessage", "threadId": "syntheticThread"}}
+    return {"id": identifier, "title": "General practitioner; supervision needs confirmation", "clinicName": name, "sourceUrl": "https://clinic.example.invalid/careers", "receivedAt": "2026-11-18T02:00:00Z", "mailbox": mailbox, "sourceKind": "linkedin_alert", "status": "suggested", "unread": True, "fit": {"priority": "high", "level1": "unknown", "sponsorship": "unknown", "pesci": "unknown"}, "bucket": bucket, "canPrepare": bucket == "ready" or bucket == "general" and identifier == general_ready, "generalReason": "published_recruitment_contact_required" if identifier == general_pending else None, "draft": letter_proposal(identifier, cv_latest, mailbox) if scenario in ["inline_cached", "inline_order"] else {"status": "not_prepared"}, "research": research, "outreachMode": "general_enquiry" if bucket == "general" else "initial_enquiry" if scenario.startswith("inline") and identifier == second else "job_application" if scenario.startswith("inline") else None, "provenance": {"gmailId": "syntheticMessage", "threadId": "syntheticThread"}}
 
 
 def route(request):
     parsed = urlparse(request.request.url)
     query = parse_qs(parsed.query)
     mailbox = query.get("mailbox", ["primary"])[0]
+    bucket = query.get("bucket", ["ready"])[0]
     path = parsed.path
     method = request.request.method
     if method == "GET" and path == "/api/google/mail-opportunities":
-        list_reads.append({"sort": query.get("sort", [None])[0], "offset": query.get("offset", ["0"])[0], "mailbox": mailbox})
+        list_reads.append({"sort": query.get("sort", [None])[0], "offset": query.get("offset", ["0"])[0], "mailbox": mailbox, "bucket": bucket})
     if path == "/api/public-config":
         request.fulfill(json={"authRequired": True, "supabaseUrl": "https://auth.example.invalid", "publishableKey": "sb_publishable_synthetic"})
         return
@@ -143,7 +155,14 @@ def route(request):
         elif re.match(r"mop_[a-f0-9]{32}$", path.rsplit("/", 1)[-1]):
             request.fulfill(json=item(path.rsplit("/", 1)[-1], mailbox))
         elif scenario == "defer":
-            pending.append((request, {"items": [item(first, mailbox)], "unreadCount": 1, "more": False}))
+            pending.append((request, {"items": [item(first, mailbox)], "bucket": bucket, "unreadCount": 1, "more": False}))
+        elif scenario in ["buckets", "bucket_moved"]:
+            # Include one stray research record during the synthetic response
+            # to ensure the browser rejects out-of-bucket rows independently.
+            ids = [general_ready, general_pending, researching] if bucket == "general" else [first, second, researching]
+            request.fulfill(json={"items": [item(candidate, mailbox) for candidate in ids], "bucket": bucket, "unreadCount": 2, "generalCount": 1 if scenario == "bucket_moved" else 2, "more": False})
+        elif bucket == "general":
+            request.fulfill(json={"bucket": bucket, "items": [], "unreadCount": 2, "generalCount": 0, "more": False})
         else:
             offset = int(query.get("offset", ["0"])[0])
             if scenario == "pages":
@@ -172,6 +191,10 @@ def route(request):
         saved_edits[(owner, mailbox, identifier, body["cvVersionId"])] = {**{key: body[key] for key in ["openingParagraph", "clinicParagraph", "valueParagraph", "closingParagraph"]}, "editedDraftId": receipt, "editRevision": len(writes), "editStatus": "owner_edited"}
         request.fulfill(json=letter_proposal(identifier, body["cvVersionId"], mailbox))
     elif path.endswith("/prepare"):
+        if identifier == general_ready:
+            assert scenario == "buckets"
+            request.fulfill(json=letter_proposal(identifier, body["cvVersionId"], mailbox))
+            return
         if scenario.startswith("inline"):
             assert body["cvVersionId"] in [cv, cv_latest]
             data = letter_proposal(path.split("/")[-2], body["cvVersionId"], mailbox)
@@ -188,6 +211,11 @@ def route(request):
         else:
             request.fulfill(json={"readyForReview": True, "recipients": recipients_for(identifier), "subject": "Synthetic tailored application", "body": "Synthetic clinic-specific letter.\n\nOwn verified clinical experience.\n\nPlease let me know a convenient time to discuss how I can support your practice.\n\nSynthetic Applicant\nEmail: applicant@example.invalid", "cvVersionId": cv})
     elif path.endswith("/preview"):
+        if identifier == general_ready:
+            assert scenario == "buckets" and body["recipient"] in recipients_for(identifier)
+            data = letter_proposal(identifier, body["cvVersionId"], mailbox)
+            request.fulfill(json={**reviewed_documents(data, body["recipient"]), "sender": f"{owner}-{mailbox}@example.invalid", "reviewHash": "synthetic-general-review"})
+            return
         if scenario.startswith("inline"):
             assert body["cvVersionId"] in [cv, cv_latest] and body["recipient"] in recipients_for(identifier)
             data = letter_proposal(path.split("/")[-2], body["cvVersionId"], mailbox)
@@ -198,6 +226,10 @@ def route(request):
         data = {"readyForReview": True, "sender": owner + "-" + mailbox + "@example.invalid", "recipients": [{"recipient": body["recipient"]}], "cvVersionId": cv, "reviewHash": "synthetic-review-" + body["recipient"], "subject": "Synthetic tailored application", "body": "Synthetic clinic-specific letter.\n\nOwn verified clinical experience.\n\nPlease let me know a convenient time to discuss how I can support your practice.\n\nSynthetic Applicant\nEmail: applicant@example.invalid"}
         request.fulfill(json=reviewed_documents(data, body["recipient"]))
     elif path.endswith("/send"):
+        if identifier == general_ready:
+            assert scenario == "buckets" and body == {"cvVersionId": cv, "recipient": recipients_for(identifier)[0], "reviewHash": "synthetic-general-review", "confirmSend": True}
+            request.fulfill(json={"items": [{"status": "sent", "recipient": body["recipient"]}], "automaticRetry": False})
+            return
         if scenario.startswith("inline"):
             data = letter_proposal(path.split("/")[-2], body["cvVersionId"], mailbox)
             assert body["cvVersionId"] in [cv, cv_latest] and body["confirmSend"] is True
@@ -230,7 +262,7 @@ with sync_playwright() as playwright:
     expect(cards).to_have_count(2)
     assert not writes
     expect(cards.first.locator('.mail-opportunity-research-badge')).to_have_text('اطلاعات عمومی مرکز بررسی شده')
-    expect(cards.nth(1).locator('.mail-opportunity-research-badge')).to_have_text('سرنخ ایمیلی؛ بررسی مرکز ادامه دارد')
+    expect(cards.nth(1).locator('.mail-opportunity-research-badge')).to_have_text('اطلاعات عمومی مرکز بررسی شده')
     expect(panel.locator('.mail-opportunity-research')).to_have_count(0)
     cards.first.get_by_role("button", name="بررسی و ارسال ایمیل", exact=True).click()
     expect(cards.first.get_by_role("button", name="تأیید و ارسال ایمیل و رزومه", exact=True)).to_be_visible()
@@ -551,7 +583,7 @@ with sync_playwright() as playwright:
     scenario = "inline_no_body"
     page.reload()
     cards.first.get_by_role("button", name="بررسی و ارسال ایمیل", exact=True).click()
-    expect(cards.first.locator(".mail-opportunity-letter-workspace")).to_contain_text("متن حدسی جایگزین نمی‌شود")
+    expect(cards.first.locator(".mail-opportunity-letter-workspace")).to_contain_text("نامهٔ آماده در دسترس نیست")
     expect(cards.first.locator("textarea")).to_have_count(0)
     scenario = "inline_cached"
     page.reload()
@@ -644,6 +676,72 @@ with sync_playwright() as playwright:
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), "Sorted mail opportunities overflow at " + str(width)
     assert not errors, errors
 
+    # The inbox and fallback are separate server lists. A stale/stray research
+    # item is hidden from both lists and an exact link cannot inject it.
+    scenario = "buckets"
+    page.goto(base)
+    inbox_button = panel.get_by_role("button", name=re.compile("^صندوق نامه‌های آماده"))
+    general_button = panel.get_by_role("button", name=re.compile("^استعلام‌های عمومی"))
+    expect(inbox_button).to_have_attribute("aria-pressed", "true")
+    expect(cards).to_have_count(2)
+    expect(panel).not_to_contain_text("General Practice")
+    expect(panel).not_to_contain_text("Researching Practice")
+    assert list_reads[-1]["bucket"] == "ready"
+    cards.first.locator('header>input[type="checkbox"]').check()
+    general_button.click()
+    expect(general_button).to_have_attribute("aria-pressed", "true")
+    expect(cards).to_have_count(2)
+    expect(panel).not_to_contain_text("Coastal Practice")
+    expect(panel).not_to_contain_text("Researching Practice")
+    expect(dock).to_have_count(0)
+    assert list_reads[-1]["bucket"] == "general" and list_reads[-1]["offset"] == "0"
+    group = panel.locator(".mail-opportunity-lists")
+    expect(group).to_contain_text("۲")
+    caution = cards.nth(1)
+    expect(caution.locator('header>input[type="checkbox"]')).to_be_disabled()
+    expect(caution.locator('header>.mail-opportunity-send')).to_have_count(0)
+    before = len(writes)
+    caution.locator(".mail-opportunity-title").click()
+    expect(caution.get_by_role("status")).to_contain_text("راه تماس منتشرشده")
+    assert not [entry for entry in writes[before:] if entry["path"].endswith(("/prepare", "/preview", "/send"))]
+    assert page.evaluate("window.__unread") == {"count": 2, "mailbox": "primary"}
+
+    enquiry = page.locator("#mail-opportunity-" + general_ready)
+    before = len(writes)
+    enquiry.get_by_role("button", name="بازبینی استعلام عمومی", exact=True).click()
+    expect(enquiry.locator(".mail-opportunity-mode")).to_have_text("استعلام عمومی همکاری")
+    expect(enquiry.locator(".mail-opportunity-enquiry-help")).to_contain_text("امکان همکاری تحت نظارت")
+    expect(enquiry.get_by_label("ویرایش بند دوم فرصت ایمیلی", exact=True)).to_have_value(re.compile("potential supervised GP work"))
+    expect(enquiry.get_by_role("region", name="پیوست‌های همین ارسال", exact=True).locator("li")).to_have_count(2)
+    assert not [entry for entry in writes[before:] if entry["path"].endswith("/send")]
+    enquiry.get_by_role("button", name="تأیید و ارسال ایمیل و رزومه", exact=True).click()
+    expect(enquiry.get_by_role("button", name="ارسال شد", exact=True)).to_be_disabled()
+    assert len([entry for entry in writes[before:] if entry["path"].endswith("/send")]) == 1
+
+    page.goto(base + "/?mailOpportunity=" + general_ready + "&mailbox=secondary")
+    expect(general_button).to_have_attribute("aria-pressed", "true")
+    expect(enquiry.locator(".mail-opportunity-review")).to_contain_text("ownerA-secondary@example.invalid")
+    scenario = "bucket_moved"
+    panel.get_by_role("button", name="تازه‌سازی", exact=True).click()
+    expect(enquiry).to_have_count(0)
+    expect(caution).to_have_count(0)
+    expect(page.locator("#mail-opportunity-" + general_pending)).to_be_visible()
+    scenario = "buckets"
+    before = len(writes)
+    page.goto(base + "/?mailOpportunity=" + researching)
+    expect(panel.get_by_role("alert")).to_contain_text("هنوز در حال بررسی است")
+    expect(page.locator("#mail-opportunity-" + researching)).to_have_count(0)
+    assert not [entry for entry in writes[before:] if researching in entry["path"]]
+    general_button.click()
+    page.evaluate("document.documentElement.lang='en';document.documentElement.dataset.language='en';document.documentElement.dir='ltr';window.dispatchEvent(new Event('masir-language-change'))")
+    expect(panel.get_by_role("button", name=re.compile("^General enquiries"))).to_have_attribute("aria-pressed", "true")
+    expect(enquiry.get_by_role("button", name="Review general enquiry", exact=True)).to_be_visible()
+    assert not re.search(r"[\u0600-\u06ff]", panel.inner_text()), panel.inner_text()
+    page.set_viewport_size({"width": 320, "height": 900})
+    page.evaluate("document.documentElement.style.fontSize='150%'")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), "Separated lists overflow on small phones"
+    assert not errors, errors
+
     # A Telegram link survives the real login gate. The exact secondary item
     # opens only after /me has verified its application owner.
     owner = "ownerA"
@@ -699,4 +797,4 @@ with sync_playwright() as playwright:
 
 server.shutdown()
 workspace.cleanup()
-print("PASS private mail opportunities: owner/mailbox isolation, own default/latest CV and per-card mixed-CV batches, mixed readiness, shared-recipient deduplication, acknowledged partial delivery, visible editable letters, source-bound saved receipts, stale-edit rebase, failed-save retention, relevant/ready/newest server ordering without losing open letters, initial enquiry labels, green sends, English/mobile; synthetic transport only.")
+print("PASS private mail opportunities: ready-only inbox, separate general enquiries, blocked contacts, category-aware deep links, owner/mailbox isolation, own CVs, mixed batches, recipient deduplication, visible edits, partial delivery, safe sorting, bilingual mobile rendering and explicitly reviewed synthetic sends.")

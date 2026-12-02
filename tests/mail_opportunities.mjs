@@ -14,7 +14,7 @@ function rawMessage(id='mail1',overrides={}){
 }
 const message=(id,overrides)=>normalizeMessage(rawMessage(id,overrides));
 function fixture(){
- const db=new DatabaseSync(':memory:');for(const file of ['google-schema.sql','mail-opportunities-schema.sql','clinic-bank-schema.sql','mail-automation-schema.sql'])db.exec(readFileSync(new URL('../cloud/'+file,import.meta.url),'utf8'));
+ const db=new DatabaseSync(':memory:');for(const file of ['google-schema.sql','mail-opportunities-schema.sql','mail-opportunity-research-schema.sql','clinic-bank-schema.sql','mail-automation-schema.sql'])db.exec(readFileSync(new URL('../cloud/'+file,import.meta.url),'utf8'));
  let queries=0;const binding={prepare(sql){let args=[];return{bind(...values){assert(values.length<=100,'D1 binding limit');args=values;return this;},async first(){queries++;return db.prepare(sql).get(...args)||null;},async all(){queries++;return {results:db.prepare(sql).all(...args)};},async run(){queries++;return {meta:db.prepare(sql).run(...args)};}};}};
  const env={GOOGLE_DB:binding},contexts={primary:{userId:owner,rootUserId:owner,profileId:'arash',mailbox:'primary'},secondary:{userId:owner+':secondary',rootUserId:owner,profileId:'arash',mailbox:'secondary'},other:{userId:other,rootUserId:other,profileId:'arash',mailbox:'primary'}};
  for(const [context,sub]of [[contexts.primary,'sub1'],[contexts.secondary,'sub2'],[contexts.other,'sub3']])db.prepare('INSERT INTO google_accounts VALUES(?,?,?,?,?,?,?,?,?)').run(context.userId,'arash',sub,'applicant@example.invalid','[]','not-real',0,'connected',now);

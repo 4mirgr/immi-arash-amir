@@ -55,6 +55,28 @@ test('an initial-enquiry alert distinguishes a clinic prospect from a confirmed 
  assert.equal(mailOpportunityAlertText({...row,fit_json:JSON.stringify({priority:'high',registration:'restricted'})}),null);
 });
 
+test('a five-day general enquiry stays in its own panel even with a legacy notification flag',async()=>{
+ const f=await fixture(),row=f.seed(),generic={...JSON.parse(row.draft_json),outreachMode:'general_enquiry'};
+ f.db.prepare('UPDATE private_mail_opportunities SET draft_json=?,created_at=? WHERE id=?').run(JSON.stringify(generic),NOW-5*86400000,row.id);
+ assert.equal(mailOpportunityAlertText({...row,draft_json:JSON.stringify(generic)}),null);
+ assert.equal((await dispatch(f.env,{fetcher:f.fetcher,now:NOW})).status,'idle');
+ assert.equal(f.sourceChecks.length,0);assert.equal(f.calls.length,0);
+ const ready=f.seed(2);
+ assert.equal((await dispatch(f.env,{fetcher:f.fetcher,now:NOW})).status,'sent');
+ assert.equal(f.sourceChecks[0].selection.id,ready.id);
+ assert.equal(f.db.prepare('SELECT event_key FROM telegram_notification_receipts').get().event_key,'mail_opportunity:'+ready.id);
+});
+
+test('alert claim rechecks readiness if a draft became a general enquiry during source validation',async()=>{
+ const f=await fixture(),row=f.seed();
+ const sourceValidator=async(...args)=>{
+  f.db.prepare("UPDATE private_mail_opportunities SET draft_json=json_set(draft_json,'$.outreachMode','general_enquiry') WHERE id=?").run(row.id);
+  return f.sourceValidator(...args);
+ };
+ assert.equal((await dispatch(f.env,{fetcher:f.fetcher,now:NOW,sourceValidator})).status,'claim_not_acquired');
+ assert.equal(f.calls.length,0);assert.equal(f.db.prepare('SELECT count(*) n FROM telegram_notification_receipts').get().n,0);
+});
+
 test('an old mail lead may notify a newly prepared initial enquiry backed by fresh public clinic proof',async()=>{
  const f=await fixture(),row=f.seed(),draft={...JSON.parse(row.draft_json),outreachMode:'initial_enquiry'},data={research:{publicEmployerVerified:true,verification:{checkedAt:new Date(NOW-3600000).toISOString()}}};
  f.db.prepare('UPDATE private_mail_opportunities SET received_at=?,draft_json=?,data_json=? WHERE id=?').run(NOW-40*86400000,JSON.stringify(draft),JSON.stringify(data),row.id);

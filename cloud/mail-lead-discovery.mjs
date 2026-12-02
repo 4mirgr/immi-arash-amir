@@ -135,11 +135,11 @@ export function discoverMailClinicSocialLinks(pages,officialSourceURL){
 }
 
 /** Pure, fail-closed gate shared by discovery, draft preparation and sending. */
-export function assessMailPublicEmployerEvidence(candidate,{now=Date.now(),requireContact=true,requireJobSource=true}={}){
+function assessPublicEmployerEvidence(candidate,{now=Date.now(),requireContact=true,requireJobSource=true,requireFacts=true}={}){
  const research=candidate?.research,proof=research?.verification,official=mailEmployerPublicURL(proof?.officialSourceURL),fail=reason=>({verified:false,reason,officialSourceURL:official});
  if(!Number.isSafeInteger(now)||now<0)return fail('invalid_evidence_time');
  if(research?.publicEmployerVerified!==true||proof?.version!==MAIL_LEAD_DISCOVERY_VERSION||!official||!fresh(proof.checkedAt,now))return fail('public_employer_verification_required');
- if(candidate.sourceUnavailable===true||candidate.clinicalFactBasis!=='source_published_statement'||normalizeMailClinicName(proof.clinicName)!==normalizeMailClinicName(candidate.clinicName))return fail('public_employer_identity_required');
+ if(candidate.sourceUnavailable===true||requireFacts&&candidate.clinicalFactBasis!=='source_published_statement'||normalizeMailClinicName(proof.clinicName)!==normalizeMailClinicName(candidate.clinicName))return fail('public_employer_identity_required');
  const sourcePages=Array.isArray(research.sourcePages)?research.sourcePages:[];
  const goodSource=(value,at)=>{
   const url=mailEmployerPublicURL(value);if(!url||host(url)!==host(official)||!fresh(at,now))return false;
@@ -150,14 +150,22 @@ export function assessMailPublicEmployerEvidence(candidate,{now=Date.now(),requi
  const name=normalizeMailClinicName(candidate.clinicName);
  if(!isSpecificMailClinicName(name)||!Array.isArray(proof.identityEvidence)||!proof.identityEvidence.some(item=>item&&['structured_self_organization','visible_brand_heading','self_brand_title'].includes(item.authority)&&goodSource(item.sourceURL,item.readAt)&&!UNTRUSTED.test(item.quote||'')&&(' '+normalizeMailClinicName(item.quote)+' ').includes(' '+name+' ')))return fail('published_employer_name_required');
  const clinicFacts=(Array.isArray(research.facts)?research.facts:[]).filter(fact=>fact&&['services','team','training','recruitment'].includes(fact.category)&&typeof fact.text==='string'&&fact.text.length>=25&&!UNTRUSTED.test(fact.text)&&goodSource(fact.sourceURL,fact.readAt));
- if(!clinicFacts.length)return fail('published_clinic_context_required');
+ if(requireFacts&&!clinicFacts.length)return fail('published_clinic_context_required');
  if(!requireContact)return {verified:true,reason:null,officialSourceURL:official,clinicFacts};
  if(requireJobSource&&candidate.applicationSourceVerified===false)return fail('public_job_source_required');
- const contacts=(Array.isArray(research.contactEvidence)?research.contactEvidence:[]).filter(contact=>contact?.type==='email'&&mailPublishedEmail(contact.value)&&typeof contact.quote==='string'&&!UNTRUSTED.test(contact.quote)&&contact.quote.toLowerCase().includes(contact.value.toLowerCase())&&goodSource(contact.sourceURL||contact.sourceUrl,contact.readAt));
+ const contacts=(Array.isArray(research.contactEvidence)?research.contactEvidence:[]).filter(contact=>contact?.type==='email'&&mailPublishedEmail(contact.value)&&typeof contact.quote==='string'&&!UNTRUSTED.test(contact.quote)&&contact.quote.toLowerCase().includes(contact.value.toLowerCase())&&goodSource(contact.sourceURL||contact.sourceUrl,contact.readAt)&&
+  (requireFacts||['visible_text','visible_link','visible_cfemail'].includes(contact.method)&&(['application','organization_general'].includes(contact.contactRole)||contact.value.toLowerCase().split('@')[1].replace(/^www\./,'')===host(official))));
  if(!contacts.length)return fail('published_recruitment_contact_required');
  const recipients=Array.isArray(candidate.recipients)?candidate.recipients:[candidate.recipient].filter(Boolean);
  if(!recipients.length||recipients.some(email=>!contacts.some(contact=>contact.value.toLowerCase()===String(email).toLowerCase())))return fail('published_recipient_required');
- return {verified:true,reason:null,officialSourceURL:official,clinicFacts};
+ if(!requireFacts){
+  const basis=candidate.contactBasis,basisURL=mailEmployerPublicURL(basis?.sourceUrl);
+  if(!['source_published_research_contact','source_published_bank_contact'].includes(basis?.kind)||!goodSource(basisURL,basis?.readAt)||!contacts.some(contact=>mailEmployerPublicURL(contact.sourceURL||contact.sourceUrl)===basisURL))return fail('published_recipient_required');
+ }
+ return {verified:true,reason:null,officialSourceURL:official,clinicFacts,contacts};
+}
+export function assessMailPublicEmployerEvidence(candidate,{now,requireContact,requireJobSource}={}){
+ return assessPublicEmployerEvidence(candidate,{now,requireContact,requireJobSource});
 }
 export function hasFreshMailPublicEmployerEvidence(candidate,options){return assessMailPublicEmployerEvidence(candidate,options).verified;}
 // An unconfirmed advertisement may support a clearly labelled first enquiry,
@@ -167,9 +175,17 @@ export function assessMailOutreachEvidence(candidate,options={}){
  const outreachMode=mailOutreachMode(candidate);
  return {...assessMailPublicEmployerEvidence(candidate,{...options,requireJobSource:outreachMode==='job_application'}),outreachMode};
 }
-export function mailInitialEnquiryKey(candidate,{now=Date.now()}={}){
- const evidence=assessMailOutreachEvidence(candidate,{now});
- return evidence.verified&&evidence.outreachMode==='initial_enquiry'?'clinic-enquiry:'+new URL(evidence.officialSourceURL).origin+'/'+encodeURIComponent(normalizeMailClinicName(candidate.clinicName)):null;
+// A general enquiry makes no claim about services, the role or visa support.
+// It still requires a positively identified employer and a published address.
+export function assessGeneralMailOutreachEvidence(candidate,{now=Date.now()}={}){
+ const outreachMode='general_enquiry',fail=reason=>({verified:false,reason,officialSourceURL:null,outreachMode});
+ if(candidate?.sourceReviewRequired||candidate?.publicationClosed||candidate?.sourceRestrictions?.length||candidate?.closesAt&&Date.parse(candidate.closesAt)<=now||['level1','sponsorship','registration'].some(key=>candidate?.fit?.[key]==='restricted'))return fail('source_restrictions_require_review');
+ if(candidate?.sourceIncomplete||candidate?.historyGap)return fail('mail_opportunity_requires_refresh');
+ return {...assessPublicEmployerEvidence(candidate,{now,requireJobSource:false,requireFacts:false}),outreachMode};
+}
+export function mailInitialEnquiryKey(candidate,{now=Date.now(),general=false}={}){
+ const evidence=general?assessGeneralMailOutreachEvidence(candidate,{now}):assessMailOutreachEvidence(candidate,{now});
+ return evidence.verified&&(general||evidence.outreachMode==='initial_enquiry')?'clinic-enquiry:'+new URL(evidence.officialSourceURL).origin+'/'+encodeURIComponent(normalizeMailClinicName(candidate.clinicName)):null;
 }
 export function verifiedMailApplicationURL(candidate,{now=Date.now()}={}){
  if(!hasFreshMailPublicEmployerEvidence(candidate,{now}))return null;

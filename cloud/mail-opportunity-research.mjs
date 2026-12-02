@@ -5,7 +5,7 @@ import {buildClinicResearchContext,selectClinicResearchLinks,extractClinicResear
 import {prepareMailOpportunityDraft} from './mail-opportunities.mjs';
 import {checkAutomationMembership} from './automation-membership.mjs';
 import {assessOpportunityFit} from './opportunity-fit.mjs';
-import {assessMailOutreachEvidence,MAIL_LEAD_DISCOVERY_VERSION,mailLeadPublicURL,mailEmployerPublicURL,mailPublicEmployerHints,inferMailLeadEmployerName,mailPageNamesEmployer,mailEmployerIdentityEvidence,resolveOwnedMailClinicSource,selectMailEmployerLinks,discoverMailClinicSocialLinks,hasFreshMailPublicEmployerEvidence,upsertOwnedMailClinicEvidence} from './mail-lead-discovery.mjs';
+import {assessMailOutreachEvidence,assessGeneralMailOutreachEvidence,MAIL_LEAD_DISCOVERY_VERSION,mailLeadPublicURL,mailEmployerPublicURL,mailPublicEmployerHints,inferMailLeadEmployerName,mailPageNamesEmployer,mailEmployerIdentityEvidence,resolveOwnedMailClinicSource,selectMailEmployerLinks,discoverMailClinicSocialLinks,hasFreshMailPublicEmployerEvidence,upsertOwnedMailClinicEvidence} from './mail-lead-discovery.mjs';
 import {discoverMailEmployerSearch,mailEmployerSearchName} from './mail-lead-search.mjs';
 import {isMailTrackingSourceURL,publishedGPEmployerName,publicGPHeadlineMatchesPage} from './mail-public-job-headline.mjs';
 
@@ -128,12 +128,19 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
  if(!Number.isSafeInteger(now)||now<0)return {attempted:0,status:'invalid_scheduled_time'};
  const db=env.GOOGLE_DB,exists=await first(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='private_mail_opportunity_research'");
  if(!exists)return {attempted:0,status:'research_storage_required'};
+ // Every fourth two-minute slot gives the oldest due discovery work its own
+ // turn. The other slots restore expired usable evidence sooner.
+ const prioritizeUsable=Math.floor(now/120000)%4!==0;
+ const receipt="CASE WHEN json_valid(r.receipt_json) THEN r.receipt_json ELSE '{}' END";
  const selected=await first(db,`SELECT o.id,o.owner_id,o.root_owner_id,o.google_sub,o.profile_id,o.updated_at
   FROM google_accounts g CROSS JOIN private_mail_opportunities o INDEXED BY private_mail_opportunities_owner ON g.owner_id=o.owner_id AND g.google_sub=o.google_sub AND g.profile_id=o.profile_id AND g.status='connected'
   LEFT JOIN private_mail_opportunity_research r ON r.opportunity_id=o.id AND r.owner_id=o.owner_id AND r.google_sub=o.google_sub
   WHERE o.profile_id='arash' AND o.status IN ('suggested','reviewed') AND coalesce(r.lease_until,0)<=?
-  AND (r.opportunity_id IS NULL OR r.next_attempt_at<=? OR r.source_updated_at<o.updated_at OR coalesce(json_extract(CASE WHEN json_valid(r.receipt_json) THEN r.receipt_json ELSE '{}' END,'$.discoveryVersion'),0)<?)
-  ORDER BY coalesce(r.next_attempt_at,0),o.received_at DESC,o.id LIMIT 1`,now,now,MAIL_LEAD_DISCOVERY_VERSION);
+  AND (r.opportunity_id IS NULL OR r.next_attempt_at<=? OR r.source_updated_at<o.updated_at OR coalesce(json_extract(${receipt},'$.discoveryVersion'),0)<?)
+  ORDER BY ${prioritizeUsable?`CASE
+   WHEN coalesce(json_extract(${receipt},'$.draftReady'),0)=1 OR json_extract(CASE WHEN json_valid(o.draft_json) THEN o.draft_json ELSE '{}' END,'$.readyForReview')=1 THEN 0
+   WHEN r.status='read' AND coalesce(json_extract(${receipt},'$.contacts'),0)>0 THEN 1 ELSE 2 END,`:''}
+  coalesce(r.next_attempt_at,0),${prioritizeUsable?'':'o.created_at,'}o.received_at DESC,o.id LIMIT 1`,now,now,MAIL_LEAD_DISCOVERY_VERSION);
  if(!selected)return {attempted:0,status:'idle'};
  const context=safeContext(selected);if(!context)return {attempted:0,status:'owner_invalid'};
  if((await membership(env,context.rootUserId,'arash',fetcher))?.active!==true)return {attempted:0,status:'membership_unavailable'};
@@ -243,19 +250,20 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
    updated.canonicalApplicationURL=rootSource;updated.research.applicationSource={kind:'public_gp_position',sourceURL:rootSource,readAt:root.readAt};
   }
   let writing={};if(typeof writingContextProvider==='function'){try{const found=await writingContextProvider(env,context,fetcher);if(found?.profile&&typeof found.cvText==='string')writing=found;}catch{code='own_writing_context_unavailable';}}
-  const draft=await prepareMailOpportunityDraft(updated,writing,{now});
-  if(reviewRequired||!assessMailOutreachEvidence(updated,{now}).verified){draft.status='needs_source_review';draft.readyForReview=false;draft.missing=[...new Set([...(draft.missing||[]),...(reviewRequired?['current_source_requires_review',...restrictions.map(item=>item.code)]:[]),...(!assessMailOutreachEvidence(updated,{now}).verified?['public_employer_verification_required']:[])])];}
+  const draft=await prepareMailOpportunityDraft(updated,writing,{now,allowGeneral:row.created_at>0&&row.created_at<=now-5*DAY});
+  const general=draft.outreachMode==='general_enquiry',outreach=(general?assessGeneralMailOutreachEvidence:assessMailOutreachEvidence)(updated,{now});
+  if(reviewRequired||!outreach.verified){draft.status='needs_source_review';draft.readyForReview=false;draft.missing=[...new Set([...(draft.missing||[]),...(reviewRequired?['current_source_requires_review',...restrictions.map(item=>item.code)]:[]),...(!outreach.verified?['public_employer_verification_required']:[])])];}
   prepared=draft.readyForReview===true;
   if((await membership(env,context.rootUserId,'arash',fetcher))?.active!==true){finalStatus='blocked';code='membership_unavailable';await finish(now+3600000);return {attempted:1,status:finalStatus,code,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,draftReady:false};}
   const allSuppressed=allEmails.length>0&&!contacts.length;
-  const mayNotify=prepared&&!allSuppressed&&!reviewRequired&&updated.notificationEligible!==false&&!updated.sourceIncomplete&&!updated.historyGap&&row.received_at>0&&row.received_at<=now+60000&&now-row.received_at<=14*DAY;
+  const mayNotify=prepared&&!general&&!allSuppressed&&!reviewRequired&&updated.notificationEligible!==false&&!updated.sourceIncomplete&&!updated.historyGap&&row.received_at>0&&row.received_at<=now+60000&&now-row.received_at<=14*DAY;
   const saved=await run(db,"UPDATE private_mail_opportunities SET data_json=?,draft_json=?,fit_json=?,clinic_name=?,updated_at=?,notification_eligible=? WHERE id=? AND owner_id=? AND google_sub=? AND updated_at=? AND data_json=? AND draft_json IS ? AND source_url IS ? AND status IN ('suggested','reviewed') AND EXISTS(SELECT 1 FROM google_accounts g WHERE g.owner_id=? AND g.google_sub=? AND g.profile_id='arash' AND g.status='connected')",JSON.stringify(updated),JSON.stringify(draft),JSON.stringify(fit),headlineMatchRequired&&!headlineMatchVerified?'':updated.research.publicEmployerVerified?updated.clinicName:row.clinic_name,now,mayNotify?1:0,row.id,context.userId,context.googleSubject,row.updated_at,row.data_json,row.draft_json,row.source_url,context.userId,context.googleSubject);
   if(!saved.meta?.changes){finalStatus='deferred';code='source_changed';await finish(now+60000);return {attempted:1,status:finalStatus,code,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,draftReady:false};}
   sourceVersion=now;finalStatus='read';
   // A bank refresh failure cannot turn a safely saved letter into a failed
   // source reading; report it separately and retry through the existing bank.
   try{await upsertOwnedMailClinicEvidence(db,context,updated,{now,opportunityId:row.id,sourceVersion});}catch{code=code||'clinic_bank_refresh_failed';}
-  await finish(now+(prepared?7*DAY:DAY));
+  await finish(now+(prepared&&!general?7*DAY:DAY));
   return {attempted:1,status:finalStatus,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,contacts:publicContacts,draftReady:prepared,...(code?{code}:{})};
  }catch(error){
   finalStatus='failed';code=/^[a-z_]{3,80}$/.test(error?.code||'')?error.code:'private_research_failed';await invalidateSource(code);await finish(now+Math.min(DAY,3600000*2**Math.min(6,Number(lease.attempts)-1)));

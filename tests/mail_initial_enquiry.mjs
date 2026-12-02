@@ -18,7 +18,7 @@ const bank=(changes={})=>({id:'bank_test',owner_id:owner,profile_id:'arash',name
 const lead={clinicName:name,title:'General Practitioner — '+name,sourceUrl:'https://www.linkedin.com/jobs/view/123/',candidateHosts:['linkedin.com'],gmailId:'mail1',receivedAt:now-1000,notificationEligible:true,clinicalFacts:[],clinicalFactBasis:'private_email_statement',fit:{level1:'unknown',sponsorship:'unknown',registration:'unknown'}};
 const proof=(candidate=lead,rows=[bank()])=>applyOwnedMailClinicBankProof(candidate,rows,{rootOwnerId:owner,now});
 function fixture(){
- const db=new DatabaseSync(':memory:');for(const file of ['google-schema.sql','mail-opportunities-schema.sql','clinic-bank-schema.sql','mail-automation-schema.sql'])db.exec(readFileSync(new URL('../cloud/'+file,import.meta.url),'utf8'));
+ const db=new DatabaseSync(':memory:');for(const file of ['google-schema.sql','mail-opportunities-schema.sql','mail-opportunity-research-schema.sql','clinic-bank-schema.sql','mail-automation-schema.sql'])db.exec(readFileSync(new URL('../cloud/'+file,import.meta.url),'utf8'));
  const binding={prepare(sql){let args=[];return {bind(...values){assert(values.length<=100);args=values;return this;},async first(){return db.prepare(sql).get(...args)||null;},async all(){return {results:db.prepare(sql).all(...args)};},async run(){return {meta:db.prepare(sql).run(...args)};}};}};
  db.prepare('INSERT INTO google_accounts VALUES(?,?,?,?,?,?,?,?,?)').run(owner,'arash','sub1',identity.email,'[]','synthetic',0,'connected',now);
  return {db,env:{GOOGLE_DB:binding},putBank(row=bank()){db.prepare('INSERT INTO clinic_bank_leads(id,owner_id,profile_id,url,name,status,read_at,last_success_at,result_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(row.id,row.owner_id,row.profile_id,row.url,row.name,row.status,row.read_at,row.last_success_at,JSON.stringify(row.result),at,at);}};
@@ -54,7 +54,7 @@ test('old Gmail leads can prepare an initial enquiry from owned read cache, whil
  const owned=await getOwnedMailOpportunityContext(f.env,owner,{id:row.id},async()=>Response.json(r),access);assert.equal(owned.outreachMode,'initial_enquiry');assert.equal(owned.sourceGmailId,'old');
  f.db.prepare("UPDATE private_mail_opportunities SET data_json=json_set(data_json,'$.historyGap',json('true')) WHERE id=?").run(row.id);await assert.rejects(()=>getOwnedMailOpportunityContext(f.env,owner,{id:row.id},async()=>Response.json(r),access),/requires_refresh/);
 });
-test('owner-wide opportunity orders keep readiness, fit groups, and newest distinct before pagination',async()=>{
+test('only prepared letters enter the inbox before pagination; relevance and newest still select distinct orderings',async()=>{
  const f=fixture();for(let n=0;n<4;n++)await ingestMailOpportunities(f.env,context,[message('sort'+n,now-1000*n)],identity,{writingContext:writing,now});
  const rows=f.db.prepare('SELECT * FROM private_mail_opportunities ORDER BY received_at DESC').all();assert.equal(rows.length,1);
  // Distinct source IDs simulate several older owned findings; only the oldest
@@ -62,17 +62,20 @@ test('owner-wide opportunity orders keep readiness, fit groups, and newest disti
  const template=rows[0];for(let n=1;n<=3;n++)f.db.prepare('INSERT INTO private_mail_opportunities(id,owner_id,root_owner_id,profile_id,google_sub,gmail_id,thread_id,source_url,title,clinic_name,status,fit_json,data_json,draft_json,received_at,created_at,updated_at,read_at,notification_eligible) SELECT ?,owner_id,root_owner_id,profile_id,google_sub,?,thread_id,source_url,title,clinic_name,status,fit_json,data_json,draft_json,?,created_at,updated_at,read_at,notification_eligible FROM private_mail_opportunities WHERE id=?').run('mop_'+String(n).padStart(32,'0'),'other'+n,now-n*86400000,template.id);
  const id='mop_'+String(3).padStart(32,'0'),data=proof({...lead,gmailId:'other3'}),draft=await prepareMailOpportunityDraft(data,writing,{now});f.db.prepare('UPDATE private_mail_opportunities SET data_json=?,draft_json=? WHERE id=?').run(JSON.stringify(data),JSON.stringify(draft),id);
  const list=async query=>(await handleMailOpportunitiesRequest(new Request('https://app.example.org/api/google/mail-opportunities?limit=1'+query),f.env,context)).json();
- const ready=await list('');assert.equal(ready.sort,'ready');assert.equal(ready.items[0].id,id);assert.equal(ready.more,true);assert.notEqual((await list('&sort=newest')).items[0].id,id);assert.notEqual((await list('&offset=1')).items[0].id,id);
  const newest=template.id,stronger='mop_'+String(1).padStart(32,'0'),olderStrong='mop_'+String(2).padStart(32,'0');
  const strongFit={level1:'supported',sponsorship:'supported',pesci:'unknown',registration:'unknown'};
- const setFit=f.db.prepare("UPDATE private_mail_opportunities SET fit_json=?,data_json=json_set(data_json,'$.fit',json(?)) WHERE id=?");
- for(const row of [stronger,olderStrong,newest])setFit.run(JSON.stringify(strongFit),JSON.stringify(strongFit),row);
- f.db.prepare("UPDATE private_mail_opportunities SET data_json=json_set(data_json,'$.closesAt',?) WHERE id=?").run(new Date(now-86400000).toISOString(),newest);
+ const ready=await list('');assert.equal(ready.bucket,'ready');assert.deepEqual(ready.items.map(item=>item.id),[id]);assert.equal(ready.more,false);assert.equal(ready.unreadCount,1);
+ assert.deepEqual((await list('&sort=newest')).items.map(item=>item.id),[id]);assert.deepEqual((await list('&offset=1')).items,[]);
+ const save=f.db.prepare('UPDATE private_mail_opportunities SET data_json=?,draft_json=? WHERE id=?');
+ for(const [row,fit] of [[stronger,strongFit],[olderStrong,strongFit],[newest,lead.fit]]){
+  const enriched=proof({...lead,fit});save.run(JSON.stringify(enriched),JSON.stringify(await prepareMailOpportunityDraft(enriched,writing,{now})),row);
+ }
  assert.equal((await list('&sort=relevant')).items[0].id,stronger);
  assert.equal((await list('&sort=relevant&offset=1')).items[0].id,olderStrong);
- assert.equal((await list('&sort=relevant&offset=2')).items[0].id,id);
- assert.equal((await list('&sort=relevant&offset=3')).items[0].id,newest);
+ assert.equal((await list('&sort=relevant&offset=2')).items[0].id,newest);
  assert.equal((await list('&sort=newest')).items[0].id,newest);
+ f.db.prepare("UPDATE private_mail_opportunities SET data_json=json_set(data_json,'$.closesAt',?) WHERE id=?").run(new Date(now-86400000).toISOString(),newest);
+ assert.equal((await list('&sort=newest')).items[0].id,stronger);
  const response=await handleMailOpportunitiesRequest(new Request('https://app.example.org/api/google/mail-opportunities?sort=invalid'),f.env,context);assert.equal(response.status,400);
 });
 test('initial enquiry and verified job application modes bind immutable owner-edit context independently',async()=>{

@@ -2,6 +2,7 @@ import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {Bell,Check,ChevronDown,ExternalLink,FileText,Mail,RefreshCw,Save,Send} from 'lucide-react';
 import {api,apiRetryAt,storageDailyReadLimitNotice} from './api';
 import {googleAccountLabel} from './google-account-labels.mjs';
+import {gpPreparationRequest} from './gp-preparation-error.mjs';
 import {interfaceLocale,useInterfaceLanguage} from './interface-locale.mjs';
 import {MixedText} from './mixed-text';
 import {FloatingSendDock} from './send-action-dock';
@@ -11,9 +12,12 @@ const ID=/^mop_[a-f0-9]{32}$/;
 const CV_ID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const MAIL_EDIT=/^moedit_[a-f0-9]{32}$/;
 const TERMINAL=new Set(['sent','sending','delivery_unknown']);
+const LIST_BUCKETS=['ready','general'];
 const rows=value=>Array.isArray(value)?value:Array.isArray(value?.versions)?value.versions:[];
 const safeURL=value=>{try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password?url.href:null;}catch{return null;}};
 const unique=values=>[...new Set(values)];
+const preparationCode=error=>['TimeoutError','AbortError'].includes(error?.name)?'gp_preparation_timeout':error?.code||error?.message||'needs_evidence';
+const prepareRequest=(path,body)=>gpPreparationRequest(signal=>api(path,{method:'POST',body:JSON.stringify(body),signal}));
 
 /** The URL carries an opaque item ID and mailbox only, never authentication. */
 export function readMailOpportunityDeepLink(href){
@@ -27,6 +31,8 @@ export function readMailOpportunityDeepLink(href){
 const copy={
  needs_contact:['راه تماس مناسب هنوز تأیید نشده است. اصل آگهی را باز کنید؛ ایمیل حدسی ارسال نمی‌شود.','A suitable contact has not been established. Open the source listing; guessed addresses are not used.'],
  needs_evidence:['اطلاعات مرکز برای آماده‌کردن نامهٔ اختصاصی کافی نیست؛ بررسی منبع باید کامل شود.','The clinic information is not sufficient for a tailored letter; the source needs further review.'],
+ gp_preparation_timeout:['آماده‌سازی نامه طول کشید. می‌توانید دوباره آن را بررسی کنید.','Preparing the letter took too long. You can try preparing it again.'],
+ mail_opportunity_bucket_changed:['وضعیت این مورد تغییر کرده است. فهرست را تازه‌سازی کنید.','This item’s status has changed. Refresh the list.'],
  cv_required:['نسخهٔ رزومه را انتخاب کنید تا نامه و پیوست همان نسخه آماده شود.','Select a CV version to prepare the letter and its attachment.'],
  cv_version_required:['نسخهٔ رزومه را انتخاب کنید تا نامه و پیوست همان نسخه آماده شود.','Select a CV version to prepare the letter and its attachment.'],
  select_recipient:['حداقل یک گیرنده را برای این نامه انتخاب کنید.','Select at least one recipient for this letter.'],
@@ -138,7 +144,7 @@ function ownedCvList(value,person,ownerId){
 }
 function mailLetterParts(value){const body=typeof value?.coverLetter==='string'?value.coverLetter:typeof value?.body==='string'?value.body:value?.message?.body;if(!body)return null;const parts=body.split(/\n\s*\n/);return parts.length===6?{salutation:parts[0],opening:parts[1],clinic:parts[2],value:parts[3],closing:parts[4],signature:parts[5]}:null;}
 /** The visible letter is edited in place; saving is separate from sending. */
-function PrivateMailLetter({proposal,sourceChanged=false,disabled=false,preparing=false,en,onDirtyChange,onSave,onRefresh}){
+function PrivateMailLetter({proposal,sourceChanged=false,disabled=false,preparing=false,general=false,en,onDirtyChange,onSave,onRefresh}){
  const t=(fa,english)=>en?english:fa,canonical=mailLetterParts(proposal),saved=proposal?.ownerEditNeedsReview&&proposal?.savedEdit;
  const base=canonical?{openingParagraph:saved?.openingParagraph||canonical.opening,clinicParagraph:saved?.clinicParagraph||canonical.clinic,valueParagraph:saved?.valueParagraph||canonical.value,closingParagraph:saved?.closingParagraph||canonical.closing}:null;
  const [draft,setDraft]=useState(null),[saving,setSaving]=useState(false),[error,setError]=useState('');
@@ -158,15 +164,16 @@ function PrivateMailLetter({proposal,sourceChanged=false,disabled=false,preparin
   finally{if(mounted.current&&seq===sequence.current){lock.current=false;setSaving(false);}}
  }
  function discard(){setError('');if(proposal?.ownerEditNeedsReview&&canonical){setDraft({openingParagraph:canonical.opening,clinicParagraph:canonical.clinic,valueParagraph:canonical.value,closingParagraph:canonical.closing});callback.current?.(true);return;}setDraft(null);callback.current?.(needsReview);if(needsReview)onRefresh?.();}
- if(!proposal?.coverLetter&&!proposal?.body&&!proposal?.message?.body)return <section className="mail-opportunity-letter-workspace" aria-label={t('نامهٔ پیشنهادی همین آگهی','Suggested letter for this opportunity')}><h4><FileText size={17}/>{t('نامهٔ پیشنهادی','Suggested letter')}</h4><p className="section-help" role="status">{preparing?t('در حال آماده‌کردن نامه با رزومهٔ انتخاب‌شده…','Preparing the letter with the selected CV…'):t('برای نوشتن نامهٔ اختصاصی هنوز اطلاعات کافی از مرکز نداریم. بررسی صفحات روی سرور ادامه دارد؛ متن حدسی جایگزین نمی‌شود.','There is not enough practice information for a tailored letter yet. Server-side source checks continue; an invented letter is not substituted.')}</p></section>;
+ if(!proposal?.coverLetter&&!proposal?.body&&!proposal?.message?.body)return <section className="mail-opportunity-letter-workspace" aria-label={t('نامهٔ پیشنهادی همین آگهی','Suggested letter for this opportunity')}><h4><FileText size={17}/>{t('نامهٔ پیشنهادی','Suggested letter')}</h4><p className="section-help" role="status">{preparing?t('در حال آماده‌کردن نامه با رزومهٔ انتخاب‌شده…','Preparing the letter with the selected CV…'):general?t('برای دیدن متن استعلام، نامه را با رزومهٔ انتخاب‌شده بازبینی کنید.','Review the letter with the selected CV to see the enquiry text.'):t('نامهٔ آماده در دسترس نیست. نتیجهٔ بررسی آمادگی را در همین کارت ببینید.','The prepared letter is unavailable. See the readiness check on this card.')}</p></section>;
  return <section className="mail-opportunity-letter-workspace" aria-label={t('نامهٔ پیشنهادی همین آگهی','Suggested letter for this opportunity')}>
   <div className="mail-opportunity-letter-heading"><h4><FileText size={17}/>{t('نامهٔ پیشنهادی؛ همین‌جا ویرایش کنید','Suggested letter; edit it here')}</h4><span className={proposal.readyForReview&&!dirty?'letter-preview-ready':'letter-preview-incomplete'}>{proposal.readyForReview&&!dirty?t('آمادهٔ بازبینی','Ready to review'):t('پیش‌نویس؛ نیازمند بررسی','Draft; review required')}</span></div>
   <strong className="mail-opportunity-subject" dir="ltr" data-no-translate>{proposal.subject||proposal.message?.subject||''}</strong>
   {proposal.outreachMode==='initial_enquiry'&&<p className="section-help mail-opportunity-enquiry-help">{t('استعلام اولیهٔ همکاری: این نامه دربارهٔ امکان همکاری و نظارت پرس‌وجو می‌کند؛ وجود آگهی باز یا ظرفیت سوپروایزر هنوز تأیید نشده است.','Initial employment enquiry: this letter asks about a potential role and supervision; an open vacancy or supervisor capacity has not been confirmed.')}</p>}
+  {proposal.outreachMode==='general_enquiry'&&<p className="section-help mail-opportunity-enquiry-help">{t('این متن کوتاه دربارهٔ امکان همکاری تحت نظارت سؤال می‌کند و اطلاعاتی را که هنوز از مرکز تأیید نشده‌اند وارد نامه نمی‌کند.','This short enquiry asks about supervised work and leaves out unverified details about the practice.')}</p>}
   {needsReview&&<p className="notice" role="status">{proposal.ownerEditNeedsReview?t('ویرایش ذخیره‌شده با رزومه یا اطلاعات تازهٔ منبع همخوان نیست. بندهای قبلی برای بازبینی شما حفظ شده‌اند؛ پس از بررسی، این نسخه را دوباره ذخیره کنید.','The saved edit no longer matches the CV or current source information. Its previous paragraphs are preserved for review; check them and save this version again.'):t('اطلاعات منبع تغییر کرده است؛ متن در حال ویرایش حفظ شده و تأیید ارسال قبلی معتبر نیست.','The source information has changed. Your edits are preserved and the earlier send review is no longer valid.')}</p>}
   {canonical&&fields?<div className="mail-opportunity-letter mail-opportunity-inline-letter" dir="ltr" data-no-translate>
    <div>{canonical.salutation}</div><label><span dir={en?'ltr':'rtl'}>{t('معرفی و هدف من','My introduction and goal')}</span><textarea aria-label={t('ویرایش بند اول نامهٔ فرصت ایمیلی','Edit email-opportunity opening paragraph')} rows={4} maxLength={2400} value={fields?.openingParagraph||''} disabled={disabled||saving} onChange={event=>change('openingParagraph',event.target.value)}/></label>
-   <label><span dir={en?'ltr':'rtl'}>{t('بند دوم · چرا این مرکز؟','Paragraph two · Why this practice?')}</span><textarea aria-label={t('ویرایش بند دوم فرصت ایمیلی','Edit email opportunity paragraph two')} dir="ltr" rows={4} maxLength={1800} value={fields.clinicParagraph} disabled={disabled||saving} onChange={event=>change('clinicParagraph',event.target.value)}/></label>
+   <label><span dir={en?'ltr':'rtl'}>{general?t('بند دوم · پرس‌وجو دربارهٔ همکاری','Paragraph two · Enquiry about working together'):t('بند دوم · چرا این مرکز؟','Paragraph two · Why this practice?')}</span><textarea aria-label={t('ویرایش بند دوم فرصت ایمیلی','Edit email opportunity paragraph two')} dir="ltr" rows={4} maxLength={1800} value={fields.clinicParagraph} disabled={disabled||saving} onChange={event=>change('clinicParagraph',event.target.value)}/></label>
    <label><span dir={en?'ltr':'rtl'}>{t('بند سوم · چه کمکی به تیم می‌کنم؟','Paragraph three · What would I bring to the team?')}</span><textarea aria-label={t('ویرایش بند سوم فرصت ایمیلی','Edit email opportunity paragraph three')} dir="ltr" rows={5} maxLength={2400} value={fields.valueParagraph} disabled={disabled||saving} onChange={event=>change('valueParagraph',event.target.value)}/></label>
    <label><span dir={en?'ltr':'rtl'}>{t('دعوت به گفت‌وگو','Invitation to discuss')}</span><textarea aria-label={t('ویرایش بند چهارم نامهٔ فرصت ایمیلی','Edit email-opportunity closing paragraph')} rows={3} maxLength={2400} value={fields?.closingParagraph||''} disabled={disabled||saving} onChange={event=>change('closingParagraph',event.target.value)}/></label><div>{canonical.signature}</div>
   </div>:<div className="mail-opportunity-letter" dir="ltr" data-no-translate>{proposal.coverLetter||proposal.body||proposal.message?.body}</div>}
@@ -196,13 +203,18 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
  const accountKey=JSON.stringify([ownerId||'',person,mailbox,google.email||'']);
  const epoch=useRef({key:accountKey,value:0});if(epoch.current.key!==accountKey)epoch.current={key:accountKey,value:epoch.current.value+1};
  const scope=JSON.stringify([accountKey,epoch.current.value]),currentScope=useRef(scope);currentScope.current=scope;
- const mounted=useRef(true),readFlight=useRef(null),actionLock=useRef(null),lastFocus=useRef(''),previewRef=useRef({}),retry=useRef({scope:null,until:0,error:null});
+ const mounted=useRef(true),readFlight=useRef(null),actionLock=useRef(null),lastFocus=useRef(''),focusNavigation=useRef(0),previewRef=useRef({}),retry=useRef({scope:null,until:0,error:null});
  if(retry.current.scope!==scope)retry.current={scope,until:0,error:null};
  const [snapshot,setSnapshot]=useState(null),[versions,setVersions]=useState({scope:null,items:[]}),[cvChoice,setCvChoice]=useState({scope:null,id:''});
  const [cardCvChoice,setCardCvChoice]=useState({scope:null,items:{}}),[dirtyCases,setDirtyCases]=useState({scope:null,items:{}});
  const [open,setOpen]=useState(null),[selected,setSelected]=useState({scope:null,ids:[]}),[previews,setPreviews]=useState({scope:null,items:{}}),[results,setResults]=useState({scope:null,items:{}}),[recipientChoices,setRecipientChoices]=useState({scope:null,items:{}});
  const [batchReview,setBatchReview]=useState(null),batchDialog=useRef(null);
  const [busy,setBusy]=useState(null),[error,setError]=useState(null),[focusError,setFocusError]=useState(null),[filter,setFilter]=useState('all'),[pageState,setPageState]=useState({scope:null,offset:0}),[sortChoice,setSortChoice]=useState({scope:null,value:'ready'});
+ const [listChoice,setListChoice]=useState({scope:null,bucket:'ready'});
+ const bucket=listChoice.scope===scope?listChoice.bucket:'ready',general=bucket==='general';
+ const listKey=scope+':'+bucket,bucketEpoch=useRef({key:listKey,value:0});
+ if(bucketEpoch.current.key!==listKey)bucketEpoch.current={key:listKey,value:bucketEpoch.current.value+1};
+ const listRevision=bucketEpoch.current.value,matchingBucket=()=>bucketEpoch.current.value===listRevision;
  const openRef=useRef(open);openRef.current=open;
  const recipientRef=useRef({});recipientRef.current=recipientChoices.scope===scope?recipientChoices.items:{};
  const ownVersions=versions.scope===scope?versions.items:[],cvId=cvChoice.scope===scope?cvChoice.id:'',selectionIds=selected.scope===scope?selected.ids:[];
@@ -211,19 +223,21 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
  const isDirty=id=>{const row=dirtyRef.current.scope===currentScope.current?dirtyRef.current.items[id]:null;return Boolean(row&&row.cvVersionId===cardCV(id)&&row.dirty);};
  const anyDirty=()=>dirtyRef.current.scope===currentScope.current&&Object.entries(dirtyRef.current.items).some(([id,row])=>row.dirty&&row.cvVersionId===cardCV(id));
  const hasDirty=anyDirty();
- const cache=snapshot?.scope===scope?snapshot:null,items=cache?.items||[],visiblePreviews=previews.scope===scope?previews.items:{},visibleResults=results.scope===scope?results.items:{};
+ const ownedSnapshot=snapshot?.scope===scope?snapshot:null,cache=ownedSnapshot?.bucket===bucket?ownedSnapshot:null,items=cache?.items||[],focusedItem=ownedSnapshot?.focusedItem?.bucket===bucket?ownedSnapshot.focusedItem:null;
+ const visiblePreviews=previews.scope===scope?previews.items:{},visibleResults=results.scope===scope?results.items:{};
  previewRef.current=visiblePreviews;
  const busyHere=busy?.scope===scope?busy:null,errorHere=error?.scope===scope?error:null;
  const quotaError=errorHere?.code==='storage_daily_read_limit'?errorHere:retry.current.until>Date.now()&&retry.current.error?.code==='storage_daily_read_limit'?retry.current.error:null;
  const offset=pageState.scope===scope?pageState.offset:0,sort=sortChoice.scope===scope?sortChoice.value:'relevant';
- const endpoint=`google/mail-opportunities?profile=${encodeURIComponent(person)}&mailbox=${mailbox}&limit=25&offset=${offset}&sort=${sort}`,endpointRef=useRef(endpoint);endpointRef.current=endpoint;
+ const endpoint=`google/mail-opportunities?profile=${encodeURIComponent(person)}&mailbox=${mailbox}&bucket=${bucket}&limit=25&offset=${offset}&sort=${sort}`,endpointRef=useRef(endpoint);endpointRef.current=endpoint;
  const path=id=>`google/mail-opportunities/${encodeURIComponent(id)}?profile=${encodeURIComponent(person)}&mailbox=${mailbox}`;
  const actionPath=(id,action)=>`google/mail-opportunities/${encodeURIComponent(id)}/${action}?profile=${encodeURIComponent(person)}&mailbox=${mailbox}`;
  const alive=requested=>mounted.current&&currentScope.current===requested;
  const cvLabel=version=>version?(version.name||'CV')+(Number.isFinite(Number(version.version||version.revision))?' · '+t('نسخهٔ ','version ')+Number(version.version||version.revision).toLocaleString(interfaceLocale('fa-IR')):''):'CV';
- const opportunity=id=>cache?.focusedItem?.id===id?cache.focusedItem:items.find(row=>row.id===id);
- const canUse=item=>Boolean(item&&!['dismissed','source_removed'].includes(item.status));
- const sourceMatches=(id,review)=>{if(review?.requiresFreshReview)return false;const item=opportunity(id);return canUse(item)&&!(review?.evidenceHash&&item.draft?.cvVersionId===review.cvVersionId&&item.draft.evidenceHash&&item.draft.evidenceHash!==review.evidenceHash);};
+ const opportunity=id=>focusedItem?.id===id?focusedItem:items.find(row=>row.id===id);
+ const canUse=item=>Boolean(item?.bucket===bucket&&!['dismissed','source_removed'].includes(item.status)&&(general?item.canPrepare===true:item.canPrepare!==false));
+ const matchesMode=proposal=>(proposal?.outreachMode==='general_enquiry')===general;
+ const sourceMatches=(id,review)=>{if(review?.requiresFreshReview)return false;const item=opportunity(id);return canUse(item)&&matchesMode(review)&&!(review?.evidenceHash&&item.draft?.cvVersionId===review.cvVersionId&&item.draft.evidenceHash&&item.draft.evidenceHash!==review.evidenceHash);};
  const canSend=(id,review)=>Boolean(review?.readyForReview&&review.reviews?.length&&review.cvVersionId===cardCV(id)&&!isDirty(id)&&sourceMatches(id,review)&&!TERMINAL.has(visibleResults[id]?.status));
  const codeText=code=>copy[code]?.[en?1:0]||t('این مورد به بررسی بیشتری نیاز دارد؛ علت را در نتیجهٔ زیر ببینید.','This item needs further review; see the result below.');
  const date=value=>{const stamp=typeof value==='number'?value:Date.parse(value||'');return Number.isFinite(stamp)&&stamp>0?new Date(stamp).toLocaleDateString(interfaceLocale('fa-IR'),{timeZone:'Asia/Tehran',dateStyle:'medium'}):'';};
@@ -241,13 +255,26 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
  const load=useCallback(async()=>{
   if(!cloud||person!=='arash'||anyDirty()||coolingDown()||readFlight.current?.scope===scope&&readFlight.current.endpoint===endpoint)return;
   const operation={scope,endpoint};readFlight.current=operation;
+  const current=()=>alive(scope)&&matchingBucket()&&readFlight.current===operation&&endpointRef.current===endpoint&&!anyDirty();
   try{
-   const value=await api(endpoint);if(!alive(scope)||endpointRef.current!==endpoint||anyDirty())return;
-   setSnapshot(previous=>{const items=(value.items||[]).filter(item=>ID.test(item?.id||'')),activeId=openRef.current?.scope===scope?openRef.current.id:null,existing=previous?.scope===scope?previous:null,kept=activeId?(existing?.focusedItem?.id===activeId?existing.focusedItem:existing?.items?.find(item=>item.id===activeId)):existing?.focusedItem;return {scope,offset,items,more:Boolean(value.more),nextOffset:value.nextOffset,unreadCount:Number(value.unreadCount)||0,focusedItem:kept?(items.find(item=>item.id===kept.id)||kept):null};});
+   const value=await api(endpoint);if(!current())return;
+   if(value.bucket&&value.bucket!==bucket)throw Error('mail_opportunity_bucket_changed');
+   const entries=rows(value.items).filter(item=>ID.test(item?.id||'')&&item.bucket===bucket);
+   const activeId=openRef.current?.scope===scope?openRef.current.id:null;
+   let active=entries.find(item=>item.id===activeId)||null;
+   if(activeId&&!active){
+    // An open item may be on a different results page or have left this list.
+    // Verify its category before keeping it visible or reusing its send review.
+    try{const item=await api(path(activeId));if(item.id===activeId&&item.bucket===bucket)active=item;}
+    catch(e){if(current()&&apiRetryAt(e))requestError(scope,'load',e,'mail_opportunities_unavailable');}
+   }
+   if(!current())return;
+   setSnapshot(previous=>{const prior=previous?.scope===scope?previous:null,openNow=openRef.current?.scope===scope?openRef.current.id:null;return {scope,bucket,offset,items:entries,more:Boolean(value.more),nextOffset:value.nextOffset,unreadCount:Number(value.unreadCount)||0,generalCount:Number.isFinite(value.generalCount)?value.generalCount:general&&Number.isFinite(value.total)?value.total:prior?.generalCount,focusedItem:openNow===activeId?active:prior?.focusedItem?.id===openNow?prior.focusedItem:null};});
+   if(activeId&&!active){setSelected(previous=>previous.scope===scope?{scope,ids:previous.ids.filter(id=>id!==activeId)}:previous);setOpen(previous=>previous?.scope===scope&&previous.id===activeId?null:previous);}
    setError(previous=>previous?.scope===scope&&previous.kind==='load'?null:previous);
   }catch(e){if(alive(scope)&&endpointRef.current===endpoint)requestError(scope,'load',e,'mail_opportunities_unavailable');}
   finally{if(readFlight.current===operation)readFlight.current=null;}
- },[cloud,person,scope,endpoint,mailbox,offset]);
+ },[cloud,person,scope,endpoint,mailbox,offset,bucket]);
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
  useEffect(()=>{
   actionLock.current=null;setOpen(null);setFilter('all');setFocusError(null);setBusy(null);setError(null);setBatchReview(null);
@@ -257,27 +284,32 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
  },[scope,cloud,person]);
  useEffect(()=>{const dialog=batchDialog.current;if(dialog&&!dialog.open)dialog.showModal();},[batchReview]);
  useEffect(()=>{load();},[load]);
- const unreadCount=cache?.unreadCount;
+ const unreadCount=ownedSnapshot?.unreadCount;
  useEffect(()=>{if(Number.isFinite(unreadCount))onUnreadCount?.(unreadCount,mailbox);},[scope,unreadCount,mailbox,onUnreadCount]);
  useEffect(()=>{if(!cloud||person!=='arash')return;const timer=setInterval(()=>{if(document.visibilityState==='visible'&&navigator.onLine!==false&&!actionLock.current&&!anyDirty())load();},60000);return()=>clearInterval(timer);},[cloud,person,load]);
  useEffect(()=>{
-  const requested=focus?.id;if(person!=='arash'||!ID.test(requested||'')||anyDirty())return;
+  const requested=focus?.id;if(!ID.test(requested||'')){lastFocus.current='';return;}
+  if(person!=='arash'||anyDirty())return;
   if(focus.mailbox!==mailbox){setMailbox(focus.mailbox==='secondary'?'secondary':'primary');return;}
   const key=scope+':'+requested;if(lastFocus.current===key)return;lastFocus.current=key;
+  const navigation=focusNavigation.current,current=()=>alive(scope)&&lastFocus.current===key&&focusNavigation.current===navigation;
   api(path(requested)).then(async value=>{
-   if(!alive(scope))return;if(value.id!==requested)throw Error('mail_opportunity_unavailable');
+   if(!current())return;if(value.id!==requested)throw Error('mail_opportunity_unavailable');
+   if(!LIST_BUCKETS.includes(value.bucket)){setOpen(null);setSelected({scope,ids:[]});setBatchReview(null);setFocusError({scope,id:requested,research:value.bucket==='research'});return;}
+   if(value.bucket!==bucket){setListChoice({scope,bucket:value.bucket});setSelected({scope,ids:[]});setFilter('all');setPageState({scope,offset:0});setBatchReview(null);}
    setSnapshot(previous=>({...(previous?.scope===scope?previous:{scope,items:[]}),focusedItem:value}));setOpen({scope,id:requested});setFocusError(null);
-   setTimeout(()=>{if(alive(scope))document.getElementById('mail-opportunity-'+requested)?.scrollIntoView({behavior:'smooth',block:'center'});},100);
-   await markRead(value);
-  }).catch(e=>{if(alive(scope)){setFocusError({scope,id:requested});if(e.code==='storage_daily_read_limit')requestError(scope,'load',e,'mail_opportunity_unavailable');}});
- },[focus?.id,focus?.mailbox,scope,mailbox,hasDirty]);
+   setTimeout(()=>{if(current())document.getElementById('mail-opportunity-'+requested)?.scrollIntoView({behavior:'smooth',block:'center'});},100);
+   await markRead(value,current);
+  }).catch(e=>{if(current()){setFocusError({scope,id:requested});if(e.code==='storage_daily_read_limit')requestError(scope,'load',e,'mail_opportunity_unavailable');}});
+ },[focus?.id,focus?.mailbox,scope,mailbox,hasDirty,bucket]);
 
  async function previewOne(id,requested=scope,overrideRecipients,savedProposal){
   const selectedCV=cardCV(id);
   if(!selectedCV){if(alive(requested))setError({scope:requested,kind:'preview',code:'cv_required'});return null;}
-  const current=()=>alive(requested)&&cardCV(id)===selectedCV;
+  const current=()=>alive(requested)&&matchingBucket()&&cardCV(id)===selectedCV;
   try{
-   const proposal=savedProposal||await api(actionPath(id,'prepare'),{method:'POST',body:JSON.stringify({cvVersionId:selectedCV})});if(!current())return null;
+   const proposal=savedProposal||await prepareRequest(actionPath(id,'prepare'),{cvVersionId:selectedCV});if(!current())return null;
+   if(!matchesMode(proposal))throw Object.assign(Error('mail_opportunity_bucket_changed'),{code:'mail_opportunity_bucket_changed'});
    cacheDraft(requested,id,proposal);
    const available=unique((proposal.recipients||[proposal.recipient]).map(row=>typeof row==='string'?row:row?.recipient||row?.email||row?.value).filter(value=>typeof value==='string'&&value));
    const chosen=overrideRecipients||recipientRef.current[id]||available;
@@ -287,17 +319,17 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
    const reviews=[];let failure=null;
    for(const recipient of addresses){
     if(!current())return null;
-    try{const value=await api(actionPath(id,'preview'),{method:'POST',body:JSON.stringify({cvVersionId:selectedCV,recipient,...(MAIL_EDIT.test(proposal.editedDraftId||'')?{editedDraftId:proposal.editedDraftId}:{})})});if(!current())return null;reviews.push({...value,recipient,subject:value.subject||value.message?.subject||'',body:value.body||value.message?.body||'',cvVersionId:value.cvVersionId||selectedCV,...(proposal.editedDraftId?{editedDraftId:proposal.editedDraftId}:{})});}
-    catch(e){failure=e.code||e.message||'needs_evidence';if(apiRetryAt(e)){requestError(requested,'preview',e,'needs_evidence');break;}}
+    try{const value=await prepareRequest(actionPath(id,'preview'),{cvVersionId:selectedCV,recipient,...(MAIL_EDIT.test(proposal.editedDraftId||'')?{editedDraftId:proposal.editedDraftId}:{})});if(!current())return null;if(!matchesMode(value))throw Object.assign(Error('mail_opportunity_bucket_changed'),{code:'mail_opportunity_bucket_changed'});reviews.push({...value,recipient,subject:value.subject||value.message?.subject||'',body:value.body||value.message?.body||'',cvVersionId:value.cvVersionId||selectedCV,...(proposal.editedDraftId?{editedDraftId:proposal.editedDraftId}:{})});}
+    catch(e){failure=preparationCode(e);if(apiRetryAt(e)){requestError(requested,'preview',e,'needs_evidence');break;}if(['gp_preparation_timeout','mail_opportunity_bucket_changed'].includes(failure))break;}
    }
    if(!current())return null;
    const checked={...proposal,...reviews[0],availableRecipients:available,selectedRecipients:addresses,reviews,readyForReview:!failure&&reviews.length===addresses.length&&reviews.every(review=>review.readyForReview&&review.reviewHash),missing:failure?[failure]:[],cvVersionId:selectedCV};
    updatePreview(requested,id,checked);return checked;
-  }catch(e){if(current()){updatePreview(requested,id,{readyForReview:false,missing:[e.code||e.message||'needs_evidence'],cvVersionId:selectedCV});if(apiRetryAt(e))requestError(requested,'preview',e,'needs_evidence');}return null;}
+  }catch(e){if(current()){updatePreview(requested,id,{readyForReview:false,missing:[preparationCode(e)],cvVersionId:selectedCV});if(apiRetryAt(e))requestError(requested,'preview',e,'needs_evidence');}return null;}
  }
  async function prepare(ids,overrides={}){
   if(actionLock.current||anyDirty()||coolingDown())return;const requested=scope,operation={scope:requested,kind:'prepare'};actionLock.current=operation;setBusy({...operation,ids});setError(null);
-  try{const pending=[...ids];await Promise.allSettled([0,1].map(async()=>{while(pending.length&&alive(requested)){const id=pending.shift();if(TERMINAL.has(visibleResults[id]?.status)||isDirty(id))continue;await previewOne(id,requested,overrides[id]);}}));}
+  try{const pending=[...ids];await Promise.allSettled([0,1].map(async()=>{while(pending.length&&alive(requested)&&matchingBucket()){const id=pending.shift();if(!canUse(opportunity(id))||TERMINAL.has(visibleResults[id]?.status)||isDirty(id))continue;await previewOne(id,requested,overrides[id]);}}));}
   finally{if(actionLock.current===operation)actionLock.current=null;if(alive(requested))setBusy(null);}
  }
  async function openItem(item){
@@ -305,13 +337,13 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
   if(open?.scope===scope&&open.id===item.id){setOpen(null);return;}
   setOpen({scope,id:item.id});setError(null);
   await markRead(item);
-  if(cardCV(item.id)&&!previewRef.current[item.id]&&!isDirty(item.id)&&!TERMINAL.has(visibleResults[item.id]?.status))await prepare([item.id]);
+  if(alive(scope)&&matchingBucket()&&openRef.current?.id===item.id&&canUse(item)&&cardCV(item.id)&&!previewRef.current[item.id]&&!isDirty(item.id)&&!TERMINAL.has(visibleResults[item.id]?.status))await prepare([item.id]);
  }
- async function markRead(item){
+ async function markRead(item,current=()=>alive(scope)&&matchingBucket()){
   if(coolingDown())return;
   if(item.unread){
-   try{await api(actionPath(item.id,'read'),{method:'POST',body:'{}'});if(alive(scope))setSnapshot(previous=>previous?.scope===scope?{...previous,unreadCount:Math.max(0,(previous.unreadCount||0)-1),items:previous.items.map(row=>row.id===item.id?{...row,unread:false}:row),focusedItem:previous.focusedItem?.id===item.id?{...previous.focusedItem,unread:false}:previous.focusedItem}:previous);}
-   catch(e){requestError(scope,'read',e,'read_not_recorded');}
+   try{await api(actionPath(item.id,'read'),{method:'POST',body:'{}'});if(current())setSnapshot(previous=>previous?.scope===scope?{...previous,unreadCount:item.bucket==='ready'?Math.max(0,(previous.unreadCount||0)-1):previous.unreadCount,items:previous.items.map(row=>row.id===item.id?{...row,unread:false}:row),focusedItem:previous.focusedItem?.id===item.id?{...previous.focusedItem,unread:false}:previous.focusedItem}:previous);}
+   catch(e){if(current())requestError(scope,'read',e,'read_not_recorded');}
   }
  }
  async function send(ids,approved){
@@ -352,6 +384,11 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
  }
  function choose(id){setSelected(previous=>{const ids=previous.scope===scope?previous.ids:[];return {scope,ids:ids.includes(id)?ids.filter(value=>value!==id):ids.length<5?[...ids,id]:ids};});}
  function changePage(nextOffset){setSelected({scope,ids:[]});setPageState({scope,offset:nextOffset});}
+ function changeBucket(value){
+  if(!LIST_BUCKETS.includes(value)||value===bucket||anyDirty()||actionLock.current)return;
+  focusNavigation.current++;setListChoice({scope,bucket:value});changePage(0);setFilter('all');setOpen(null);setBatchReview(null);setFocusError(null);setError(null);
+  setSnapshot(previous=>previous?.scope===scope?{...previous,focusedItem:null}:previous);
+ }
  function changeSort(value){if(!['relevant','ready','newest'].includes(value)||value===sort||anyDirty()||actionLock.current)return;setSortChoice({scope,value});changePage(0);}
  function changeCV(id){if(!ownVersions.some(version=>version.id===id))return;const next={scope,id,fallback:false};cvRef.current=next;setCvChoice(next);setPreviews(previous=>({scope,items:Object.fromEntries(Object.entries(previous.scope===scope?previous.items:{}).filter(([key])=>cardCvRef.current.scope===scope&&cardCvRef.current.items[key]))}));setError(null);}
  function changeCardCV(id,cvVersionId){if(!ownVersions.some(version=>version.id===cvVersionId))return;const next={scope,items:{...(cardCvRef.current.scope===scope?cardCvRef.current.items:{}),[id]:cvVersionId}};cardCvRef.current=next;setCardCvChoice(next);setPreviews(previous=>({scope,items:Object.fromEntries(Object.entries(previous.scope===scope?previous.items:{}).filter(([key])=>key!==id))}));setCaseDirty(id,cvVersionId,false);setError(null);}
@@ -360,16 +397,17 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
   if(actionLock.current)return null;const requested=scope,selectedCV=cardCV(id),operation={scope:requested,kind:'edit'};actionLock.current=operation;setBusy({...operation,ids:[id]});setError(null);
   try{
    const proposal=await api(actionPath(id,'edit'),{method:'POST',body:JSON.stringify({cvVersionId:selectedCV,...edit})});
-   if(!alive(requested)||cardCV(id)!==selectedCV)return null;
+   if(!alive(requested)||!matchingBucket()||cardCV(id)!==selectedCV)return null;
    if(!MAIL_EDIT.test(proposal.editedDraftId||'')||proposal.cvVersionId!==selectedCV||typeof proposal.body!=='string')throw Error('mail_opportunity_edit_changed');
    setCaseDirty(id,selectedCV,false);cacheDraft(requested,id,proposal);await previewOne(id,requested,undefined,proposal);return proposal;
   }catch(e){if(alive(requested)){const previous=previewRef.current[id];if(previous)updatePreview(requested,id,{...previous,readyForReview:false,reviews:[],requiresFreshReview:true,missing:[e.code||e.message||'mail_opportunity_edit_unavailable']});requestError(requested,'edit',e,'mail_opportunity_edit_unavailable');}throw e;}
   finally{if(actionLock.current===operation)actionLock.current=null;if(alive(requested))setBusy(null);}
  }
  function chooseRecipient(id,recipient){if(isDirty(id))return;const group=previewRef.current[id],selected=recipientRef.current[id]||group?.availableRecipients||[],next=selected.includes(recipient)?selected.filter(value=>value!==recipient):[...selected,recipient];setRecipientChoices(previous=>({scope,items:{...(previous.scope===scope?previous.items:{}),[id]:next}}));updatePreview(scope,id,{...group,selectedRecipients:next,readyForReview:false,reviews:[],missing:['recipient_selection_changed']});prepare([id],{[id]:next});}
- useEffect(()=>{if(open?.scope===scope&&cardCV(open.id)&&!previewRef.current[open.id]&&!isDirty(open.id)&&!actionLock.current&&!TERMINAL.has(visibleResults[open.id]?.status))prepare([open.id]);},[scope,open?.id,cvId,cardCvChoice]);
- const allItems=unique([...items.map(item=>item.id),...(cache?.focusedItem?[cache.focusedItem.id]:[])]).map(id=>cache?.focusedItem?.id===id?cache.focusedItem:items.find(item=>item.id===id)).filter(Boolean);
+ useEffect(()=>{if(open?.scope===scope&&canUse(opportunity(open.id))&&cardCV(open.id)&&!previewRef.current[open.id]&&!isDirty(open.id)&&!actionLock.current&&!TERMINAL.has(visibleResults[open.id]?.status))prepare([open.id]);},[scope,open?.id,cvId,cardCvChoice,bucket]);
+ const allItems=focusedItem&&open?.scope===scope&&open.id===focusedItem.id?(items.some(item=>item.id===focusedItem.id)?items.map(item=>item.id===focusedItem.id?focusedItem:item):[...items,focusedItem]):items;
  const shown=allItems.filter(item=>filter==='new'?item.unread:filter==='high'?item.fit?.priority==='high':true);
+ const selectable=shown.filter(item=>canUse(item)&&!TERMINAL.has(visibleResults[item.id]?.status));
  const activeOpen=open?.scope===scope?allItems.find(item=>item.id===open.id):null,activeReview=activeOpen?visiblePreviews[activeOpen.id]:null,activeResult=activeOpen?visibleResults[activeOpen.id]:null;
  const activeReady=canSend(activeOpen?.id,activeReview);
  const labelResult=status=>status==='sent'?t('ارسال شد','Sent'):status==='sending'?t('در حال ارسال…','Sending…'):status==='delivery_unknown'?t('نتیجه نامشخص؛ دوباره ارسال نکنید','Unconfirmed; do not send again'):status==='partial'?t('فقط به بعضی گیرندگان ارسال شد','Sent to some recipients'):t('ارسال انجام نشد؛ نتیجه را بررسی کنید','Not sent; review the result');
@@ -398,35 +436,42 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
  if(person!=='arash')return null;
  if(!cloud)return <section className="panel mail-opportunities" aria-label={t('فرصت‌های پیدا شده در ایمیل','Opportunities found in email')}><h3>{t('فرصت‌های پیدا شده در ایمیل','Opportunities found in email')}</h3><p className="section-help">{t('این بخش پس از ورود امن به حساب ابری، فرصت‌های خصوصی پیدا شده در Gmail خودتان را نشان می‌دهد.','After secure cloud sign-in, this section shows private opportunities found in your own Gmail.')}</p></section>;
  return <section className="panel mail-opportunities" id="mail-opportunities" aria-label={t('فرصت‌های پیدا شده در ایمیل','Opportunities found in email')}>
-  <div className="mail-opportunities-heading"><div><h3><Bell size={20}/>{t('فرصت‌هایی که در ایمیل شما پیدا شده','Opportunities found in your email')}{cache?.unreadCount>0&&<span className="mail-opportunity-count">{cache.unreadCount.toLocaleString(interfaceLocale('fa-IR'))}</span>}</h3><p className="section-help">{t('پیام‌های کاری و اعلان‌های LinkedIn همین حساب اینجا به یک اقدام مشخص تبدیل می‌شوند: بررسی آگهی، بازبینی نامه و ارسال رزومه.','Job messages and LinkedIn alerts from this account become a clear next step: review the opportunity, check the letter and send your CV.')}</p></div><button type="button" className="secondary" disabled={Boolean(busyHere)||hasDirty} onClick={load}><RefreshCw size={15}/>{t('تازه‌سازی','Refresh')}</button></div>
+  <div className="mail-opportunities-heading"><div><h3><Bell size={20}/>{t('فرصت‌هایی که در ایمیل شما پیدا شده','Opportunities found in your email')}</h3></div><button type="button" className="secondary" disabled={Boolean(busyHere)||hasDirty} onClick={load}><RefreshCw size={15}/>{t('تازه‌سازی','Refresh')}</button></div>
+  <div className="mail-opportunity-lists" role="group" aria-label={t('فهرست‌های فرصت ایمیلی','Email opportunity lists')}>
+   <button type="button" className="secondary" aria-pressed={!general} disabled={Boolean(busyHere)||hasDirty} onClick={()=>changeBucket('ready')}>{t('صندوق نامه‌های آماده','Ready-letter inbox')}{unreadCount>0&&<span className="mail-opportunity-count" aria-label={t('خوانده‌نشده','Unread')}>{number(unreadCount)}</span>}</button>
+   <button type="button" className="secondary" aria-pressed={general} disabled={Boolean(busyHere)||hasDirty} onClick={()=>changeBucket('general')}>{t('استعلام‌های عمومی','General enquiries')}{ownedSnapshot?.generalCount>0&&<span className="mail-opportunity-general-count">{number(ownedSnapshot.generalCount)}</span>}</button>
+  </div>
+  <p className="section-help mail-opportunity-list-help">{general?t('اگر پنج روز از شروع بررسی بگذرد و برای نامهٔ اختصاصی اطلاعات کافی پیدا نشود، مورد اینجا می‌آید. با گیرندهٔ تأییدشده می‌توانید یک استعلام عمومی را بازبینی و ارسال کنید.','Items appear here when five days of research have not yielded enough detail for a tailored letter. With a verified recipient, you can review and send a general enquiry.'):t('اینجا نامه‌های اختصاصی آمادهٔ بازبینی را می‌بینید. بررسی بقیهٔ سرنخ‌ها در پس‌زمینه ادامه دارد.','Review prepared, tailored letters here. Research on the remaining leads continues in the background.')}</p>
   <div className="mail-opportunities-controls"><label>{t('صندوق منبع و فرستنده','Source and sender mailbox')}<select aria-label={t('صندوق فرصت‌های ایمیلی','Email opportunity mailbox')} value={mailbox} disabled={Boolean(busyHere)||hasDirty} onChange={event=>setMailbox(event.target.value)}><option value="primary">{googleAccountLabel(person,'primary',connection?.state.email)}</option><option value="secondary">{googleAccountLabel(person,'secondary',secondaryConnection?.state.email)}</option></select></label><label>{t('رزومهٔ پیش‌فرض این صفحه','Default CV for this page')}<select aria-label={t('رزومهٔ فرصت‌های ایمیلی','Email opportunity CV')} value={cvId} disabled={Boolean(busyHere)||hasDirty} onChange={event=>changeCV(event.target.value)}><option value="" disabled={ownVersions.length>0}>{t('رزومه را انتخاب کنید','Select a CV')}</option>{ownVersions.map(version=><option key={version.id} value={version.id}>{cvLabel(version)}{(version.isDefault||version.is_default)?t(' · پیش‌فرض',' · Default'):''}</option>)}</select></label><label>{t('ترتیب نمایش','Sort opportunities')}<select aria-label={t('ترتیب فرصت‌های ایمیلی','Email opportunity order')} value={sort} disabled={Boolean(busyHere)||hasDirty} onChange={event=>changeSort(event.target.value)}><option value="relevant">{t('فرصت‌های مرتبط‌تر، از تازه به قدیمی','Most relevant first, newest within each group')}</option><option value="ready">{t('ابتدا موارد آمادهٔ ارسال','Ready to send first')}</option><option value="newest">{t('جدیدترین پیام‌ها','Newest messages first')}</option></select></label><label>{t('نمایش','Show')}<select value={filter} disabled={Boolean(busyHere)||hasDirty} onChange={event=>{setFilter(event.target.value);setSelected({scope,ids:[]});}}><option value="all">{t('همهٔ موارد','All items')}</option><option value="new">{t('تازه و خوانده‌نشده','New and unread')}</option><option value="high">{t('اولویت بررسی بیشتر','Higher review priority')}</option></select></label></div>
   {cvChoice.scope===scope&&cvChoice.fallback&&<p className="section-help mail-opportunity-cv-fallback">{t('چون رزومهٔ پیش‌فرضی ثبت نشده، جدیدترین نسخهٔ همین حساب برای این صفحه انتخاب شد. رزومهٔ هر آگهی را می‌توانید کنار همان نامه عوض کنید.','No saved default CV is set, so this account’s latest version was selected for this page. You can change the CV beside each opportunity’s letter.')}</p>}
-  {focusError?.scope===scope&&<div className="notice" role="alert">{t('این فرصت در حساب و صندوق انتخاب‌شده در دسترس نیست. وارد حساب مالک لینک شوید؛ حساب دیگر جایگزین آن نمی‌شود.','This opportunity is unavailable in the selected account and mailbox. Sign in to the account that owns this link; another account is never used as a substitute.')}</div>}
+  {focusError?.scope===scope&&<div className="notice" role="alert">{focusError.research?t('این مورد هنوز در حال بررسی است و بعد از آماده‌شدن نامه در صندوق دیده می‌شود.','This item is still under research and will appear in the inbox when its letter is ready.'):t('این فرصت در حساب و صندوق انتخاب‌شده در دسترس نیست. وارد حساب مالک لینک شوید؛ حساب دیگر جایگزین آن نمی‌شود.','This opportunity is unavailable in the selected account and mailbox. Sign in to the account that owns this link; another account is never used as a substitute.')}</div>}
   {quotaError&&<div className="notice" role="status"><p>{storageDailyReadLimitNotice(quotaError,en)}</p></div>}
   {errorHere&&errorHere.code!=='storage_daily_read_limit'&&<div className="notice" role="alert"><p>{copy[errorHere.code]?codeText(errorHere.code):t('اطلاعات تازه دریافت نشد؛ موارد خوانده‌شدهٔ همین حساب حفظ شده‌اند.','The latest information could not be loaded; this account’s previous items are preserved.')}</p>{!copy[errorHere.code]&&<small>{t('کد قابل گزارش: ','Report code: ')}<bdi>{/^[a-z0-9_/-]{1,100}$/i.test(errorHere.code)?errorHere.code:'request_not_completed'}</bdi></small>}{/reconnect|not_connected|scope/.test(errorHere.code)&&<button type="button" className="secondary" onClick={onSettings}>{t('بررسی اتصال همین حساب','Check this account’s connection')}</button>}</div>}
   {!google.connected&&<p className="section-help">{t('برای ارسال، اتصال و مجوز Gmail همین صندوق باید برقرار باشد.','Sending requires this mailbox’s Gmail connection and permission.')} <button type="button" className="text-button" onClick={onSettings}>{t('اتصال‌ها و تنظیمات','Connections and settings')}</button></p>}
-  <div className="mail-opportunities-selection"><label><input type="checkbox" checked={selectionIds.length>0&&selectionIds.length===Math.min(5,shown.filter(item=>!TERMINAL.has(visibleResults[item.id]?.status)).length)} disabled={!shown.length||Boolean(busyHere)} onChange={()=>setSelected({scope,ids:selectionIds.length?[]:shown.filter(item=>!TERMINAL.has(visibleResults[item.id]?.status)).slice(0,5).map(item=>item.id)})}/>{t('انتخاب تا ۵ مورد این صفحه','Select up to 5 items on this page')}</label><span>{selectionIds.length.toLocaleString(interfaceLocale('fa-IR'))}{t(' آگهی انتخاب شده',' opportunities selected')}</span></div>
+  <div className="mail-opportunities-selection"><label><input type="checkbox" checked={selectionIds.length>0&&selectionIds.length===Math.min(5,selectable.length)} disabled={!selectable.length||Boolean(busyHere)} onChange={()=>setSelected({scope,ids:selectionIds.length?[]:selectable.slice(0,5).map(item=>item.id)})}/>{t('انتخاب تا ۵ مورد این صفحه','Select up to 5 items on this page')}</label><span>{selectionIds.length.toLocaleString(interfaceLocale('fa-IR'))}{t(' آگهی انتخاب شده',' opportunities selected')}</span></div>
   {!cache&&!errorHere&&<p role="status">{t('در حال دریافت فرصت‌های همین حساب…','Loading this account’s opportunities…')}</p>}
-  {cache&&!shown.length&&<p className="section-help">{t('هنوز موردی با این فیلتر در پیام‌های بررسی‌شده پیدا نشده است. بررسی سابقه و پیام‌های تازه روی سرور ادامه دارد.','No matching item has been found in the reviewed messages yet. History and new messages continue to be checked on the server.')}</p>}
+  {cache&&!shown.length&&<p className="section-help">{general?t('فعلاً استعلام عمومی با این فیلتر وجود ندارد.','There are no general enquiries matching this filter yet.'):t('فعلاً نامهٔ آماده‌ای با این فیلتر وجود ندارد.','There are no ready letters matching this filter yet.')}</p>}
   <div className="mail-opportunities-list">{shown.map(item=>{
    const review=visiblePreviews[item.id],result=visibleResults[item.id],opened=open?.scope===scope&&open.id===item.id,preparing=busyHere?.kind==='prepare'&&busyHere.ids.includes(item.id),terminal=TERMINAL.has(result?.status),selectedCV=cardCV(item.id);
    const cachedDraft=item.draft?.cvVersionId===selectedCV?item.draft:null,sourceChanged=Boolean(review?.requiresFreshReview||review?.evidenceHash&&cachedDraft?.evidenceHash&&review.evidenceHash!==cachedDraft.evidenceHash),dirty=isDirty(item.id);
    const letterProposal=review?.cvVersionId===selectedCV&&(review.body||review.message?.body)?review:cachedDraft?{...cachedDraft,...(review?.cvVersionId===selectedCV?review:{}),body:cachedDraft.body}:review;
    const outreachMode=letterProposal?.outreachMode||item.draft?.outreachMode||item.outreachMode;
-   const ready=canSend(item.id,review);
+   const ready=canSend(item.id,review),usable=canUse(item);
+   const modeLabel=general?t('استعلام عمومی همکاری','General employment enquiry'):outreachMode==='initial_enquiry'?t('استعلام اولیهٔ همکاری','Initial employment enquiry'):outreachMode==='job_application'?t('درخواست برای آگهی شغلی','Job application'):null;
    const recipients=review?.selectedRecipients||[],source=safeURL(item.sourceUrl),mailId=item.provenance?.gmailId;
    const gmailLink=/^[a-zA-Z0-9_-]{1,200}$/.test(mailId||'')&&google.email?'https://mail.google.com/mail/?authuser='+encodeURIComponent(google.email)+'#all/'+encodeURIComponent(mailId):null;
    return <article className={'mail-opportunity'+(focus?.id===item.id?' mail-opportunity-highlight':'')} id={'mail-opportunity-'+item.id} key={scope+':'+item.id}>
-    <header><input type="checkbox" aria-label={t('انتخاب آگهی ','Select opportunity ')+(item.clinicName||item.title)} checked={selectionIds.includes(item.id)} disabled={Boolean(busyHere)||terminal||(!selectionIds.includes(item.id)&&selectionIds.length>=5)} onChange={()=>choose(item.id)}/><button type="button" className="mail-opportunity-title" aria-expanded={opened} onClick={()=>openItem(item)}><strong data-no-translate><MixedText>{item.clinicName||item.title}</MixedText></strong><small data-no-translate><MixedText>{item.title}</MixedText></small></button>{item.unread&&<span className="mail-opportunity-new">{t('تازه','New')}</span>}<button type="button" className="mail-opportunity-send" disabled={Boolean(busyHere)||terminal||hasDirty||['dismissed','source_removed'].includes(item.status)} onClick={()=>{if(ready)send([item.id]);else if(opened)prepare([item.id]);else openItem(item);}}>{terminal?<>{result.status==='sent'?<Check size={17}/>:<RefreshCw size={17} className={result.status==='sending'?'spin':''}/>} {labelResult(result.status)}</>:preparing?<><RefreshCw size={17} className="spin"/>{t('در حال آماده‌سازی…','Preparing…')}</>:<><Send size={17}/>{dirty?t('ابتدا ویرایش نامه را ذخیره کنید','Save the letter edit first'):ready?t('تأیید و ارسال ایمیل و رزومه','Confirm and send email and CV'):t('بررسی و ارسال ایمیل','Review and send email')}</>}</button><button type="button" className="mail-opportunity-toggle" aria-label={opened?t('بستن جزئیات آگهی','Close opportunity details'):t('بازکردن جزئیات آگهی','Open opportunity details')} onClick={()=>openItem(item)}><ChevronDown size={18}/></button></header>
-    <div className="mail-opportunity-meta"><span>{item.sourceKind==='linkedin_alert'?t('اعلان LinkedIn','LinkedIn alert'):t('پیام کاری در Gmail','Job message in Gmail')}</span><span>{date(item.receivedAt)}</span>{['initial_enquiry','job_application'].includes(outreachMode)&&<span className={'mail-opportunity-mode mode-'+outreachMode}>{outreachMode==='initial_enquiry'?t('استعلام اولیهٔ همکاری','Initial employment enquiry'):t('درخواست برای آگهی شغلی','Job application')}</span>}<span className={"mail-opportunity-research-badge "+(item.research?.verified===true?"research-checked":"research-lead")}>{item.research?.verified===true?t('اطلاعات عمومی مرکز بررسی شده','Practice public information checked'):t('سرنخ ایمیلی؛ بررسی مرکز ادامه دارد','Email lead; practice check pending')}</span><span>{item.fit?.priority==='high'?t('ارزش بررسی بیشتری دارد','Higher review priority'):t('نیازمند بررسی شرایط','Requirements need review')}</span>{item.overlap?.status==='verified_own_bank_match'&&<span>{t('با بانک خصوصی مراکز شما همپوشانی دارد','Matches your private clinic bank')}</span>}{['dismissed','source_removed'].includes(item.status)&&<span>{codeText(item.status)}</span>}</div>
+    <header><input type="checkbox" aria-label={t('انتخاب آگهی ','Select opportunity ')+(item.clinicName||item.title)} checked={selectionIds.includes(item.id)} disabled={Boolean(busyHere)||terminal||!usable||(!selectionIds.includes(item.id)&&selectionIds.length>=5)} onChange={()=>choose(item.id)}/><button type="button" className="mail-opportunity-title" aria-expanded={opened} onClick={()=>openItem(item)}><strong data-no-translate><MixedText>{item.clinicName||item.title}</MixedText></strong><small data-no-translate><MixedText>{item.title}</MixedText></small></button>{item.unread&&<span className="mail-opportunity-new">{t('تازه','New')}</span>}{(usable||terminal)&&<button type="button" className="mail-opportunity-send" disabled={Boolean(busyHere)||terminal||hasDirty||!usable} onClick={()=>{if(ready)send([item.id]);else if(opened)prepare([item.id]);else openItem(item);}}>{terminal?<>{result.status==='sent'?<Check size={17}/>:<RefreshCw size={17} className={result.status==='sending'?'spin':''}/>} {labelResult(result.status)}</>:preparing?<><RefreshCw size={17} className="spin"/>{t('در حال آماده‌سازی…','Preparing…')}</>:<><Send size={17}/>{dirty?t('ابتدا ویرایش نامه را ذخیره کنید','Save the letter edit first'):ready?t('تأیید و ارسال ایمیل و رزومه','Confirm and send email and CV'):general?t('بازبینی استعلام عمومی','Review general enquiry'):t('بررسی و ارسال ایمیل','Review and send email')}</>}</button>}{general&&!usable&&!terminal&&<span className="mail-opportunity-contact-pending">{t('در انتظار تأیید راه تماس','Awaiting contact verification')}</span>}<button type="button" className="mail-opportunity-toggle" aria-label={opened?t('بستن جزئیات آگهی','Close opportunity details'):t('بازکردن جزئیات آگهی','Open opportunity details')} onClick={()=>openItem(item)}><ChevronDown size={18}/></button></header>
+    <div className="mail-opportunity-meta"><span>{item.sourceKind==='linkedin_alert'?t('اعلان LinkedIn','LinkedIn alert'):t('پیام کاری در Gmail','Job message in Gmail')}</span><span>{date(item.receivedAt)}</span>{modeLabel&&<span className={'mail-opportunity-mode mode-'+(general?'general_enquiry':outreachMode)}>{modeLabel}</span>}<span className={"mail-opportunity-research-badge "+(item.research?.verified===true?"research-checked":"research-lead")}>{item.research?.verified===true?t('اطلاعات عمومی مرکز بررسی شده','Practice public information checked'):t('سرنخ ایمیلی؛ بررسی مرکز ادامه دارد','Email lead; practice check pending')}</span><span>{item.fit?.priority==='high'?t('ارزش بررسی بیشتری دارد','Higher review priority'):t('نیازمند بررسی شرایط','Requirements need review')}</span>{item.overlap?.status==='verified_own_bank_match'&&<span>{t('با بانک خصوصی مراکز شما همپوشانی دارد','Matches your private clinic bank')}</span>}{['dismissed','source_removed'].includes(item.status)&&<span>{codeText(item.status)}</span>}</div>
     {opened&&<div className="mail-opportunity-detail">
-     <div className="mail-opportunity-card-cv"><label>{t('رزومهٔ همین آگهی','CV for this opportunity')}<select aria-label={t('رزومهٔ همین آگهی','CV for this opportunity')} value={selectedCV} disabled={Boolean(busyHere)||terminal||dirty} onChange={event=>changeCardCV(item.id,event.target.value)}>{!selectedCV&&<option value="">{t('رزومه را انتخاب کنید','Select a CV')}</option>}{ownVersions.map(version=><option key={version.id} value={version.id}>{cvLabel(version)}{(version.isDefault||version.is_default)?t(' · پیش‌فرض ذخیره‌شده',' · Saved default'):''}</option>)}</select></label><small>{t('فقط پیوست همین درخواست تغییر می‌کند؛ متن و تأیید ارسال دوباره بررسی می‌شوند.','Only this application’s attachment changes; its letter and send review are checked again.')}</small></div>
-     <PrivateMailLetter key={scope+':'+item.id+':'+selectedCV} proposal={letterProposal} sourceChanged={sourceChanged} disabled={Boolean(busyHere)||terminal||!selectedCV} preparing={preparing} en={en} onDirtyChange={changed=>setCaseDirty(item.id,selectedCV,changed)} onSave={edit=>saveMailEdit(item.id,edit)} onRefresh={()=>{setCaseDirty(item.id,selectedCV,false);prepare([item.id]);}}/>
+     {general&&!usable&&<p className="notice" role="status">{item.generalReason&&copy[item.generalReason]?codeText(item.generalReason):t('برای ارسال استعلام، هویت مرکز و راه تماس منتشرشدهٔ آن باید تأیید شود. بررسی منبع ادامه دارد.','Sending an enquiry requires a verified practice identity and its published contact details. Source research continues.')}</p>}
+     {(usable||terminal)&&<><div className="mail-opportunity-card-cv"><label>{t('رزومهٔ همین آگهی','CV for this opportunity')}<select aria-label={t('رزومهٔ همین آگهی','CV for this opportunity')} value={selectedCV} disabled={Boolean(busyHere)||terminal||dirty} onChange={event=>changeCardCV(item.id,event.target.value)}>{!selectedCV&&<option value="">{t('رزومه را انتخاب کنید','Select a CV')}</option>}{ownVersions.map(version=><option key={version.id} value={version.id}>{cvLabel(version)}{(version.isDefault||version.is_default)?t(' · پیش‌فرض ذخیره‌شده',' · Saved default'):''}</option>)}</select></label><small>{t('فقط پیوست همین درخواست تغییر می‌کند؛ متن و تأیید ارسال دوباره بررسی می‌شوند.','Only this application’s attachment changes; its letter and send review are checked again.')}</small></div>
+     <PrivateMailLetter key={scope+':'+item.id+':'+selectedCV} proposal={letterProposal} general={general} sourceChanged={sourceChanged} disabled={Boolean(busyHere)||terminal||!selectedCV} preparing={preparing} en={en} onDirtyChange={changed=>setCaseDirty(item.id,selectedCV,changed)} onSave={edit=>saveMailEdit(item.id,edit)} onRefresh={()=>{setCaseDirty(item.id,selectedCV,false);prepare([item.id]);}}/></>}
      <MailResearchDetails research={item.research} en={en} date={date}/><div className="mail-opportunity-signals">{[['level1',t('نظارت Level 1','Level 1 supervision')],['sponsorship',t('اسپانسرشیپ کارفرما','Employer visa sponsorship')],['pesci',t('مدارک و سمت PESCI','PESCI position and documents')]].map(([key,title])=><div key={key}><strong>{title}</strong><span>{item.fit?.[key]==='supported'?t('در متن آمده؛ نیازمند تأیید','Mentioned; confirmation required'):item.fit?.[key]==='restricted'?t('محدودیت در متن آمده','Restriction stated'):t('هنوز روشن نیست','Not established')}</span></div>)}</div>{item.fit?.why?.some(code=>fitReasons[code])&&<details className="mail-opportunity-fit"><summary>{t('چرا این مورد ارزش بررسی دارد؟','Why is this item worth reviewing?')}</summary><ul>{item.fit.why.filter(code=>fitReasons[code]).map(code=><li key={code}>{fitReasons[code][en?1:0]}</li>)}</ul></details>}<p className="section-help">{t('این ارزیابی از متن پیام و منبع آن است؛ تأیید جاب‌آفر، سوپروایزر یا ویزا نیست.','This assessment uses the message and its source; it does not confirm an offer, supervisor or visa.')}</p><div className="mail-opportunity-source-actions">{source&&<a className="secondary" href={source} target="_blank" rel="noreferrer">{t('بازکردن منبع آگهی','Open opportunity source')}<ExternalLink size={14}/></a>}{gmailLink&&<a className="text-button" href={gmailLink} target="_blank" rel="noreferrer">{t('بازکردن ایمیل منبع در همین حساب','Open the source email in this account')}<Mail size={14}/></a>}</div>
-     {review?.availableRecipients?.length>0&&<fieldset className="mail-opportunity-recipients"><legend>{t('گیرندگان این آگهی','Recipients for this opportunity')}</legend>{review.availableRecipients.map(recipient=><label key={recipient}><input type="checkbox" checked={(recipientRef.current[item.id]||review.selectedRecipients||review.availableRecipients).includes(recipient)} disabled={Boolean(busyHere)||terminal||dirty||Boolean(result?.items?.some(row=>row.recipient===recipient&&TERMINAL.has(row.status)))} onChange={()=>chooseRecipient(item.id,recipient)}/><bdi>{recipient}</bdi></label>)}</fieldset>}
+     {usable&&review?.availableRecipients?.length>0&&<fieldset className="mail-opportunity-recipients"><legend>{t('گیرندگان این آگهی','Recipients for this opportunity')}</legend>{review.availableRecipients.map(recipient=><label key={recipient}><input type="checkbox" checked={(recipientRef.current[item.id]||review.selectedRecipients||review.availableRecipients).includes(recipient)} disabled={Boolean(busyHere)||terminal||dirty||Boolean(result?.items?.some(row=>row.recipient===recipient&&TERMINAL.has(row.status)))} onChange={()=>chooseRecipient(item.id,recipient)}/><bdi>{recipient}</bdi></label>)}</fieldset>}
      {review&&ready&&<section className="mail-opportunity-review"><h4><FileText size={17}/>{t('ایمیل و پیوست‌های آمادهٔ ارسال','Email and attachments ready to send')}</h4><dl><div><dt>{t('فرستنده','Sender')}</dt><dd><bdi>{review.sender}</bdi></dd></div><div><dt>{t('گیرندگان','Recipients')}</dt><dd>{recipients.map(recipient=><bdi key={recipient}>{recipient}</bdi>)}</dd></div><div><dt>{t('رزومه','CV')}</dt><dd data-no-translate>{cvLabel(ownVersions.find(version=>version.id===review.cvVersionId))}</dd></div></dl>{(Array.isArray(review.reviews)&&review.reviews.length?review.reviews:[review]).map((delivery,index)=><section className="mail-opportunity-final-delivery" key={delivery.recipient||index}>{review.reviews?.length>1&&<p>{t('گیرندهٔ همین ایمیل','Recipient for this email')} · <bdi>{delivery.recipient}</bdi></p>}<ReviewedMailDocuments delivery={delivery} en={en} inline/></section>)}<p className="section-help">{t('با دکمهٔ سبز، همین متن ایمیل و پیوست‌های نمایش‌داده‌شده از Gmail انتخاب‌شده ارسال می‌شوند.','The green button sends this exact email and the displayed attachments from the selected Gmail account.')}</p></section>}
-     {review&&!ready&&<div className="notice" role="status"><p>{missingText(review.missing)}</p><button type="button" className="secondary" disabled={Boolean(busyHere)||!selectedCV||dirty} onClick={()=>prepare([item.id])}>{t('بررسی دوبارهٔ آمادگی نامه','Check letter readiness again')}</button></div>}
-     {!review&&!selectedCV&&<p className="notice">{codeText('cv_required')}</p>}
+     {usable&&review&&!ready&&<div className="notice" role="status"><p>{missingText(review.missing)}</p><button type="button" className="secondary" disabled={Boolean(busyHere)||!selectedCV||dirty} onClick={()=>prepare([item.id])}>{t('بررسی دوبارهٔ آمادگی نامه','Check letter readiness again')}</button></div>}
+     {usable&&!review&&!selectedCV&&<p className="notice">{codeText('cv_required')}</p>}
      {result&&<div className={'mail-opportunity-result result-'+result.status} role="status"><strong>{labelResult(result.status)}</strong>{result.code&&<p>{codeText(result.code)}</p>}{result.items?.map((row,index)=><p key={row.id||index}><bdi>{row.recipient}</bdi> · {labelResult(row.status)}</p>)}{result.status==='delivery_unknown'&&<p>{t('ممکن است Gmail نامه را پذیرفته باشد. ابتدا پوشهٔ ارسال‌شده‌ها و نتیجهٔ صف را بررسی کنید.','Gmail may have accepted the message. Check Sent and the queue result before taking another action.')}</p>}</div>}
     </div>}
    </article>;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {applyOwnedMailClinicBankProof} from '../cloud/mail-clinic-bank-proof.mjs';
-import {assessMailOutreachEvidence,resolveOwnedMailClinicSource,upsertOwnedMailClinicEvidence,MAIL_PUBLIC_EVIDENCE_MAX_AGE,MAIL_LEAD_DISCOVERY_VERSION} from '../cloud/mail-lead-discovery.mjs';
+import {assessMailOutreachEvidence,assessGeneralMailOutreachEvidence,mailInitialEnquiryKey,resolveOwnedMailClinicSource,upsertOwnedMailClinicEvidence,MAIL_PUBLIC_EVIDENCE_MAX_AGE,MAIL_LEAD_DISCOVERY_VERSION} from '../cloud/mail-lead-discovery.mjs';
 import {withPublicEmployerEvidence} from './helpers/mail_opportunity_fixture.mjs';
 
 const owner='11111111-1111-4111-8111-111111111111',other='22222222-2222-4222-8222-222222222222';
@@ -72,4 +72,43 @@ test('legacy v2 employer proof cannot retain job-application readiness without c
  assert.equal(current.research.verification.checkedAt,at);
  assert.equal(assessMailOutreachEvidence(current,{now:NOW}).verified,true);
  assert.equal(assessMailOutreachEvidence(current,{now:NOW}).outreachMode,'initial_enquiry');
+});
+
+test('a contact-only bank read supports a general enquiry but cannot establish clinic-specific facts',()=>{
+ const row=bank();row.result.research.facts=[];row.result.contacts[0].method='visible_text';
+ const candidate=applyOwnedMailClinicBankProof(lead,[row],{rootOwnerId:owner,now:NOW});
+ const evidence=assessGeneralMailOutreachEvidence(candidate,{now:NOW});
+ assert.equal(evidence.verified,true);
+ assert.equal(evidence.contacts[0].value,'manager@harbour.example.org');
+ assert.equal(evidence.clinicFacts.length,0);
+ assert.equal(assessMailOutreachEvidence(candidate,{now:NOW}).verified,false);
+ assert.equal(candidate.research.verification.checkedAt,at);
+ const tailored=applyOwnedMailClinicBankProof(lead,[bank()],{rootOwnerId:owner,now:NOW});
+ assert.equal(mailInitialEnquiryKey(candidate,{now:NOW,general:true}),mailInitialEnquiryKey(tailored,{now:NOW}));
+ for(const change of [item=>{item.result.contacts[0].method='private_email_statement';},item=>{item.owner_id=other;},item=>{item.status='pending';}]){
+  const changed=structuredClone(row);change(changed);
+  assert.equal(assessGeneralMailOutreachEvidence(applyOwnedMailClinicBankProof(lead,[changed],{rootOwnerId:owner,now:NOW}),{now:NOW}).verified,false);
+ }
+});
+
+test('general enquiry requires fresh public identity and a current visible recipient even for a current job source',()=>{
+ const fresh=()=>withPublicEmployerEvidence({...lead,recipients:['manager@harbour.example.org']},{now:NOW,officialSourceURL:site,clinicalFacts:[]});
+ const candidate=fresh();delete candidate.clinicalFactBasis;
+ assert.equal(assessGeneralMailOutreachEvidence(candidate,{now:NOW}).verified,true);
+ assert.equal(assessMailOutreachEvidence(candidate,{now:NOW}).verified,false);
+ assert.equal(mailInitialEnquiryKey(candidate,{now:NOW}),null);
+ for(const change of [
+  item=>{item.research.publicEmployerVerified=false;},
+  item=>{item.research.sourcePages.push({sourceURL:site,readAt:new Date(NOW).toISOString(),status:'robots_blocked'});},
+  item=>{item.recipients=['private@example.org'];},
+  item=>{item.contactBasis.kind='private_email_reply_address';},
+  item=>{item.sourceRestrictions=[{code:'source_sponsorship_restricted'}];},
+  item=>{item.closesAt=new Date(NOW).toISOString();},
+  item=>{item.historyGap=true;},
+  item=>{item.sourceIncomplete=true;},
+ ]){
+  const changed=fresh();change(changed);
+  assert.equal(assessGeneralMailOutreachEvidence(changed,{now:NOW}).verified,false);
+  assert.equal(mailInitialEnquiryKey(changed,{now:NOW,general:true}),null);
+ }
 });
