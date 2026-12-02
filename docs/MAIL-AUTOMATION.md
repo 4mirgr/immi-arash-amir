@@ -55,3 +55,13 @@ Known rejection, changed source/content/identity, expiry, cancellation and ambig
 A future approved action is intentionally durable beyond the browser login session. Administrative membership removal/account deletion must cancel pending approvals and remove/revoke the provider grant as part of account teardown; there is no privileged membership lookup inside this scheduler. Owner cancellation or disconnection blocks pending work. This is not an autonomous discovery-to-bulk-send campaign.
 
 Validation: seven scheduler regressions cover no implicit authorization, own sender, concurrent single claim, cancellation/expiry, content/CV/source/identity/suppression changes, quota and terminal unknown outcomes. All network transports are synthetic. No real email was sent during development.
+
+## Scheduling Arash's general enquiries
+
+The five-day general-enquiry workflow offers two reviewable packages, Direct and Community. The active source must identify the clinic and corroborate its published recipient. Both packages ask about Level 1 supervision, support with PESCI and Ahpra registration, and possible employer visa sponsorship. The attachments are the chosen CV and a cover letter matching the wording of the enquiry.
+
+`POST /api/google/mail-opportunities/:id/schedule` takes the same reviewed recipient, CV, template, optional edit ID and review hash as Send, plus `sendAfter` and `confirmSend: true`. Each confirmed recipient gets a separate package. One D1 transaction reserves the encrypted Gmail MIME, scheduling job and authorization. The private enquiry schedule uses the same server flag and per-owner quota without requiring a separate automatic-mode preference. It rechecks active membership, Google identity, Gmail source, employer/recipient evidence and suppression before transport. Later draft regeneration cannot change the approved MIME.
+
+`GET /api/google/mail-opportunities/schedules` lists the selected owner's mailbox approvals. The per-card `GET .../:id/schedule` shows their history for that lead, including cards that later move to All leads. The existing cancellation endpoint removes the unattempted private MIME and keeps its approval record. A cancelled, expired or blocked item needs fresh review before a new schedule. An unknown transport outcome remains terminal.
+
+The app stores the scheduled authorization on the server and submits the message through the connected Gmail account at the selected time. The Gmail API supplies immediate message submission and does not expose a native Schedule Send endpoint. Approved packages can be scheduled up to 23.5 hours ahead. The server processes one due package per cron run and uses the existing maximum of three scheduled attempts per owner per UTC day across both mailbox slots.

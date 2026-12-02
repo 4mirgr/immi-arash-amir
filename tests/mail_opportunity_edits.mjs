@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {encryptGoogleSecret} from '../cloud/google-oauth.mjs';
 import {normalizeMessage} from '../cloud/google-mail.mjs';
+import {handleGoogleSendRequest} from '../cloud/google-send.mjs';
 import {ingestMailOpportunities,prepareOwnedMailOpportunity,handleMailOpportunitiesRequest,getOwnedMailOpportunityContext} from '../cloud/mail-opportunities.mjs';
+import {dispatchScheduledMail,handleMailSchedulerRequest} from '../cloud/mail-automation-scheduler.mjs';
 import {handleMailOpportunityEditsRequest} from '../cloud/mail-opportunity-edits.mjs';
 import {handleMailOpportunitySendRequest} from '../cloud/mail-opportunity-send.mjs';
 import {seedVerifiedMailOpportunity,withPublicEmployerEvidence} from './helpers/mail_opportunity_fixture.mjs';
@@ -20,7 +23,7 @@ const raw=id=>({id,threadId:'thread_'+id,internalDate:String(Date.now()-60000),l
 async function fixture(){
  const db=new DatabaseSync(':memory:');
  for(const file of ['google-schema.sql','google-send-schema.sql','mail-automation-schema.sql','mail-automation-scheduler-schema.sql','clinic-bank-schema.sql','mail-opportunities-schema.sql','mail-opportunity-research-schema.sql','gp-letter-edits-schema.sql'])db.exec(readFileSync(new URL('../cloud/'+file,import.meta.url),'utf8'));
- const counts={queries:0,http:0,sends:0},state={defaultId:null,beforeBatch:null,beforeClaim:null,onRead:null,sourceReads:0},versions=[{id:cv2,text:cvText+' Coordinated referrals for patients requiring specialist review.',version:2},{id:cv1,text:cvText,version:1}],messages=new Map();
+ const counts={queries:0,http:0,sends:0},state={defaultId:null,beforeBatch:null,beforeClaim:null,onRead:null,sourceReads:0,membershipActive:true,deliveries:[]},versions=[{id:cv2,text:cvText+' Coordinated referrals for patients requiring specialist review.',version:2},{id:cv1,text:cvText,version:1}],messages=new Map();
  const statement=(sql,args=[])=>({_sql:sql,_args:args,bind(...values){return statement(sql,values);},async first(){counts.queries++;if(sql.startsWith("UPDATE google_send_queue SET status='sending'"))state.beforeClaim?.();return db.prepare(sql).get(...args)||null;},async all(){counts.queries++;return {results:db.prepare(sql).all(...args)};},async run(){counts.queries++;return {meta:db.prepare(sql).run(...args)};}});
  const binding={prepare:sql=>statement(sql),async batch(statements){state.beforeBatch?.();db.exec('BEGIN');try{const result=statements.map(item=>{counts.queries++;return {results:db.prepare(item._sql).all(...item._args)};});db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}}};
  const env={GOOGLE_DB:binding,GOOGLE_TOKEN_KEY:Buffer.alloc(32,12).toString('base64'),GOOGLE_CLIENT_ID:'synthetic',GOOGLE_CLIENT_SECRET:'synthetic',GOOGLE_REDIRECT_URI:origin+'/api/google/callback'};
@@ -33,7 +36,16 @@ async function fixture(){
   db.prepare('INSERT INTO google_accounts VALUES(?,?,?,?,?,?,?,?,?)').run(ctx.userId,'arash','subject-'+slot,slot+'@example.invalid',JSON.stringify(scopes),cipher,Date.now()+3600000,'connected',Date.now());
  }
  const fetcher=async(url,options={})=>{
-  counts.http++;if(url.endsWith('/messages/send')){counts.sends++;return Response.json({id:'synthetic-sent-'+counts.sends});}
+  counts.http++;
+  if(url===env.SUPABASE_URL+'/rest/v1/rpc/immi_automation_owner_active'){
+   const membership=JSON.parse(options.body);assert.equal(membership.p_owner,owner);assert.equal(membership.p_profile,'arash');
+   return Response.json(state.membershipActive);
+  }
+  if(url.endsWith('/messages/send')){
+   counts.sends++;
+   state.deliveries.push({authorization:options.headers.Authorization,mime:Buffer.from(JSON.parse(options.body).raw,'base64url').toString('utf8')});
+   return Response.json({id:'synthetic-sent-'+counts.sends});
+  }
   assert(url.startsWith('https://gmail.googleapis.com/'));state.sourceReads++;await state.onRead?.();
   const slot=String(options.headers.Authorization).split('synthetic-token-')[1];const id=new URL(url).pathname.split('/').at(-1),message=messages.get(slot+':'+id);return message?Response.json(message):Response.json({},{status:404});
  };
@@ -43,7 +55,7 @@ async function fixture(){
   const row=db.prepare('SELECT id FROM private_mail_opportunities WHERE owner_id=?').get(ctx.userId);assert(row);
   await seedVerifiedMailOpportunity(db,row.id,{profile,cvText,cvVersionId:cv1});return row.id;
  };
- const request=(id,action,body)=>new Request(origin+'/api/google/mail-opportunities/'+id+'/'+action+'?profile=arash',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const request=(id,action,body)=>new Request(origin+'/api/google/mail-opportunities/'+id+'/'+action+'?profile=arash',{method:body===undefined?'GET':'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
  const save=(id,body={...edited,cvVersionId:cv1},slot='primary')=>handleMailOpportunityEditsRequest(request(id,'edit',body),env,context(slot));
  const send=(id,action,body,slot='primary')=>handleMailOpportunitySendRequest(request(id,action,body),env,context(slot),fetcher);
  const reset=()=>{for(const key of Object.keys(counts))counts[key]=0;};
@@ -125,6 +137,117 @@ test('five-day general enquiry stays out of the ready inbox, requires real resea
  assert.deepEqual((await list('ready')).items,[]);
  const prior=(await list('research')).items[0];assert.equal(prior.id,id);assert.equal(prior.priorContact.status,'sent');assert.match(prior.priorContact.recordedAt,/^\d{4}-\d{2}-\d{2}T/);assert.equal(prior.canPrepare,false);
  response=await f.send(id,'preview',{cvVersionId:cv1});assert.equal(response.status,409);assert.equal((await response.json()).error,'mail_opportunity_already_sent');assert.equal(f.counts.sends,1);
+});
+async function generalScheduleFixture(){
+ const f=await fixture(),id=await f.seed(),day=86400000;
+ Object.assign(f.env,{OPPORTUNITY_DB:{},MAIL_SCHEDULER_ENABLED:'true',SUPABASE_URL:'https://synthetic.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_synthetic',AUTOMATION_MEMBERSHIP_KEY:'m'.repeat(43)});
+ const row=f.db.prepare('SELECT data_json FROM private_mail_opportunities WHERE id=?').get(id);
+ const data=withPublicEmployerEvidence(JSON.parse(row.data_json),{clinicalFacts:[]});
+ f.db.prepare('UPDATE private_mail_opportunities SET data_json=?,received_at=?,created_at=? WHERE id=?').run(JSON.stringify(data),Date.now()-12*day,Date.now()-6*day,id);
+ f.db.prepare("INSERT INTO private_mail_opportunity_research(opportunity_id,owner_id,google_sub,status,attempts,last_read_at) VALUES (?,?,'subject-primary','read',1,?)").run(id,owner,Date.now());
+ const preview=async generalTemplate=>{
+  const response=await f.send(id,'preview',{cvVersionId:cv1,generalTemplate}),value=await response.json();
+  assert.equal(response.status,200,JSON.stringify(value));
+  assert.equal(value.generalTemplate,generalTemplate);
+  return value;
+ };
+ const schedule=(review,changes={})=>f.send(id,'schedule',{cvVersionId:cv1,generalTemplate:review.generalTemplate,recipient:review.recipient,reviewHash:review.reviewHash,confirmSend:true,sendAfter:new Date(Date.now()+120000).toISOString(),...changes});
+ const cancel=(approvalId,slot='primary')=>handleMailSchedulerRequest(new Request(origin+'/api/mail-automation/scheduler/cancel?profile=arash',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({approvalId})}),f.env,f.context(slot));
+ return {...f,id,preview,schedule,cancel};
+}
+test('a general enquiry schedules the explicitly reviewed template and both PDFs without transport before its due time',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.now()});
+ const f=await generalScheduleFixture();
+ const direct=await f.preview('direct'),community=await f.preview('community');
+ assert.notEqual(direct.reviewHash,community.reviewHash);
+ assert.notEqual(direct.body,community.body);
+ assert.notEqual(direct.coverLetter,community.coverLetter);
+ for(const changes of [{generalTemplate:'direct'},{confirmSend:false},{sendAfter:new Date(Date.now()+86400000).toISOString()}]){
+  const response=await f.schedule(community,changes);
+  assert(response.status>=400,await response.text());
+ }
+ assert.equal(f.db.prepare('SELECT count(*) n FROM google_send_queue').get().n,0);
+ const response=await f.schedule(community),scheduled=await response.json();
+ assert.equal(response.status,201,JSON.stringify(scheduled));
+ assert.equal(scheduled.status,'scheduled');
+ assert.equal(scheduled.sent,false);
+ assert.equal(scheduled.approval.sender,community.sender);
+ assert.equal(scheduled.approval.recipient,community.recipient);
+ const list=await (await f.send(f.id,'schedule')).json();
+ assert.equal(list.enabled,true);
+ assert.equal(list.approvals[0].id,scheduled.approval.id);
+ const scheduleIndex=slot=>handleMailOpportunitySendRequest(new Request(origin+'/api/google/mail-opportunities/schedules?profile=arash'),f.env,f.context(slot),f.fetcher).then(result=>result.json());
+ assert.equal((await scheduleIndex('primary')).approvals[0].opportunityId,f.id);
+ assert.deepEqual((await scheduleIndex('secondary')).approvals,[]);
+ const queue=f.db.prepare('SELECT id FROM google_send_queue').get();
+ const manual=await handleGoogleSendRequest(new Request(origin+'/api/google/mail/dispatch',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({ids:[queue.id]})}),f.env,f.context(),f.fetcher);
+ assert.equal(manual.status,409);
+ assert.equal((await dispatchScheduledMail(f.env,f.fetcher)).attempted,0);
+ assert.equal(f.counts.sends,0);
+ // A later draft regeneration must not replace the explicitly approved package.
+ f.db.prepare("UPDATE private_mail_opportunities SET draft_json='{}' WHERE id=?").run(f.id);
+ t.mock.timers.tick(121000);
+ const runs=await Promise.all([dispatchScheduledMail(f.env,f.fetcher),dispatchScheduledMail(f.env,f.fetcher)]);
+ assert(runs.some(run=>run.status==='sent'),JSON.stringify(runs));
+ assert.equal(f.counts.sends,1);
+ const sent=f.state.deliveries[0];
+ assert.equal(sent.authorization,'Bearer synthetic-token-primary');
+ assert(sent.mime.includes(`To: ${community.recipient}\r\n`));
+ const boundary=sent.mime.match(/boundary="([^"]+)"/)[1],parts=sent.mime.split('--'+boundary).slice(1,-1);
+ const content=part=>Buffer.from(part.split('\r\n\r\n')[1],'base64');
+ assert.equal(content(parts[0]).toString(),community.body);
+ assert.deepEqual(parts.slice(1).map(part=>createHash('sha256').update(content(part)).digest('hex')),community.attachments.map(pdf=>pdf.hash));
+ assert.equal((await dispatchScheduledMail(f.env,f.fetcher)).attempted,0);
+ assert.equal(f.counts.sends,1);
+});
+test('only the owner can cancel a scheduled general enquiry and then approve its review again',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.now()});
+ const f=await generalScheduleFixture(),review=await f.preview('direct');
+ const first=await f.schedule(review),scheduled=await first.json();
+ assert.equal(first.status,201,JSON.stringify(scheduled));
+ assert.equal((await f.cancel(scheduled.approval.id,'other')).status,404);
+ const hidden=await f.send(f.id,'schedule',undefined,'other');
+ if(hidden.ok)assert.deepEqual((await hidden.json()).approvals,[]);
+ else assert.equal(hidden.status,404);
+ const cancelled=await f.cancel(scheduled.approval.id);
+ assert.equal(cancelled.status,200);
+ assert.equal((await cancelled.json()).status,'cancelled');
+ t.mock.timers.tick(121000);
+ assert.equal((await dispatchScheduledMail(f.env,f.fetcher)).attempted,0);
+ assert.equal(f.counts.sends,0);
+ const again=await f.schedule(await f.preview('direct')),rescheduled=await again.json();
+ assert.equal(again.status,201,JSON.stringify(rescheduled));
+ assert.notEqual(rescheduled.approval.id,scheduled.approval.id);
+});
+test('a scheduled general enquiry loses permission when the source, Google sender or membership changes',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.now()});
+ for(const change of ['source','sender','membership']){
+  const f=await generalScheduleFixture(),review=await f.preview('direct');
+  const response=await f.schedule(review),scheduled=await response.json();
+  assert.equal(response.status,201,JSON.stringify(scheduled));
+  if(change==='source')f.messages.clear();
+  if(change==='sender')f.db.prepare("UPDATE google_accounts SET google_sub='changed-subject' WHERE owner_id=?").run(owner);
+  if(change==='membership')f.state.membershipActive=false;
+  t.mock.timers.tick(121000);
+  await dispatchScheduledMail(f.env,f.fetcher);
+  assert.equal(f.db.prepare('SELECT status FROM mail_scheduled_approvals WHERE id=?').get(scheduled.approval.id).status,'blocked',change);
+  assert.equal(f.counts.sends,0,change);
+ }
+});
+test('exhausted owner-wide scheduled quota leaves no new job, approval or Gmail queue row',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:new Date().setUTCHours(12,0,0,0)});
+ const f=await generalScheduleFixture(),review=await f.preview('direct'),at=Date.now(),day=new Date(at).toISOString().slice(0,10);
+ f.db.prepare('INSERT INTO mail_automation_settings VALUES(?,?,?,?,?)').run(owner,'draft_only','primary',1,new Date(at).toISOString());
+ f.db.prepare(`INSERT INTO mail_scheduled_approvals(id,owner_id,profile_id,job_id,queue_id,queue_digest,mailbox,google_subject,sender,recipient,cv_version_id,consent_version,send_after,expires_at,status,attempted_at,attempt_day,created_at,updated_at)
+  VALUES(?,?,'arash',?,?,'synthetic-digest','secondary','subject-secondary','secondary@example.invalid','prior@example.invalid',?,'frozen_mail_v1',?,?,'sent',?,?,?,?)`)
+  .run(crypto.randomUUID(),owner,crypto.randomUUID(),crypto.randomUUID(),cv1,at-60000,at+300000,at-60000,day,at-120000,at-60000);
+ const response=await f.schedule(review,{sendAfter:new Date(at+120000).toISOString()}),body=await response.json();
+ assert.equal(response.status,409,JSON.stringify(body));
+ assert.equal(body.error,'daily_scheduled_quota_or_guard');
+ assert.equal(f.db.prepare('SELECT count(*) n FROM mail_scheduled_approvals').get().n,1);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM mail_automation_jobs').get().n,0);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM google_send_queue').get().n,0);
+ assert.equal(f.counts.sends,0);
 });
 test('a live Gmail source rejection survives preview with its precise reason',async()=>{
  const f=await fixture(),id=await f.seed();

@@ -1,6 +1,7 @@
 // Immutable private Gmail-opportunity edits. Reuses the private GP edit journal;
 // distinct IDs, source IDs, owner slots and kind prevent crossing the GP API.
 import {validateManualLetterEdit,applyManualLetterEdit,ownerEditedParagraphs} from './gp-letter-edits.mjs';
+import {validGeneralMailTemplate} from './gp-general-enquiry.mjs';
 
 const ID=/^mop_[a-f0-9]{32}$/,EDIT=/^moedit_[a-f0-9]{32}$/;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
@@ -32,11 +33,11 @@ export async function mailOpportunityEditContextHash(proposal){
 export async function hydrateMailOpportunityEdit(env,context,proposal,{editedDraftId,strict=false,includeHead=false}={}){
  const owner=own(context);if(!env.GOOGLE_DB)fail('google_storage_required',503);
  if(editedDraftId!==undefined&&editedDraftId!==null&&!EDIT.test(editedDraftId))fail('invalid_mail_opportunity_edit');
- const hash=await mailOpportunityEditContextHash(proposal);let row;
+ const hash=await mailOpportunityEditContextHash(proposal),template=proposal.generalTemplate||'';let row;
  try{
-  row=await stmt(env.GOOGLE_DB,`SELECT *, (SELECT max(head.revision) FROM gp_letter_edits head WHERE head.owner_id=gp_letter_edits.owner_id AND head.opportunity_id=gp_letter_edits.opportunity_id AND json_extract(head.selection_json,'$.kind')='private_mail_opportunity_v1' AND json_extract(head.selection_json,'$.googleSubject')=json_extract(gp_letter_edits.selection_json,'$.googleSubject')) AS latest_private_revision FROM gp_letter_edits WHERE owner_id=? AND profile_id='arash' AND opportunity_id=?
-   AND json_extract(selection_json,'$.kind')=? AND json_extract(selection_json,'$.googleSubject')=?
-   ${editedDraftId?'AND id=?':''} ORDER BY revision DESC LIMIT 1`,owner,proposal.id,KIND,proposal.googleSubject,...(editedDraftId?[editedDraftId]:[])).first();
+  row=await stmt(env.GOOGLE_DB,`SELECT *, (SELECT max(head.revision) FROM gp_letter_edits head WHERE head.owner_id=gp_letter_edits.owner_id AND head.opportunity_id=gp_letter_edits.opportunity_id AND json_extract(head.selection_json,'$.kind')='private_mail_opportunity_v1' AND json_extract(head.selection_json,'$.googleSubject')=json_extract(gp_letter_edits.selection_json,'$.googleSubject') AND coalesce(json_extract(head.selection_json,'$.generalTemplate'),'')=coalesce(json_extract(gp_letter_edits.selection_json,'$.generalTemplate'),'')) AS latest_private_revision FROM gp_letter_edits WHERE owner_id=? AND profile_id='arash' AND opportunity_id=?
+   AND json_extract(selection_json,'$.kind')=? AND json_extract(selection_json,'$.googleSubject')=? AND coalesce(json_extract(selection_json,'$.generalTemplate'),'')=?
+   ${editedDraftId?'AND id=?':''} ORDER BY revision DESC LIMIT 1`,owner,proposal.id,KIND,proposal.googleSubject,template,...(editedDraftId?[editedDraftId]:[])).first();
  }catch(error){if(missingTable(error)&&(editedDraftId===undefined||editedDraftId===null))return {...proposal,editStatus:'generated'};fail('mail_opportunity_edit_storage_unavailable',503);}
  const head=includeHead?{editHeadRevision:Number(row?.latest_private_revision)||0}:{};
  if(editedDraftId===null&&row)fail('mail_opportunity_edit_context_changed',409);
@@ -52,7 +53,7 @@ async function input(request){
  if(Number(request.headers.get('content-length')||0)>16000)fail('payload_too_large',413);
  const raw=await request.text();if(new TextEncoder().encode(raw).length>16000)fail('payload_too_large',413);
  let value;try{value=JSON.parse(raw);}catch{fail('invalid_mail_opportunity_edit');}
- if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!['cvVersionId','subject','body','openingParagraph','clinicParagraph','valueParagraph','closingParagraph','editedDraftId'].includes(key))||!UUID.test(value.cvVersionId||'')||value.editedDraftId!==undefined&&!EDIT.test(value.editedDraftId))fail('invalid_mail_opportunity_edit');
+ if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!['cvVersionId','subject','body','openingParagraph','clinicParagraph','valueParagraph','closingParagraph','editedDraftId','generalTemplate'].includes(key))||!UUID.test(value.cvVersionId||'')||value.editedDraftId!==undefined&&!EDIT.test(value.editedDraftId)||value.generalTemplate!==undefined&&!validGeneralMailTemplate(value.generalTemplate))fail('invalid_mail_opportunity_edit');
  return value;
 }
 export async function handleMailOpportunityEditsRequest(request,env,context){
@@ -64,18 +65,19 @@ export async function handleMailOpportunityEditsRequest(request,env,context){
   if(url.searchParams.has('profile')&&url.searchParams.get('profile')!=='arash')fail('profile_access_denied',403);
   if(!env.GOOGLE_DB||typeof env.GOOGLE_DB.batch!=='function')fail('mail_opportunity_edit_storage_unavailable',503);
   const selected=await input(request),{prepareOwnedMailOpportunity}=await import('./mail-opportunities.mjs');
-  const proposal=await prepareOwnedMailOpportunity(env,context,match[1],{cvVersionId:selected.cvVersionId},{skipOwnerEdit:true,includeSourceState:true});
+  const proposal=await prepareOwnedMailOpportunity(env,context,match[1],{cvVersionId:selected.cvVersionId,generalTemplate:selected.generalTemplate},{skipOwnerEdit:true,includeSourceState:true});
   if(!proposal.readyForReview)fail('mail_opportunity_evidence_required',409);
+  if(selected.generalTemplate!==undefined&&proposal.generalTemplate!==selected.generalTemplate)fail('mail_opportunity_changed_review_required',409);
   const validated=validateManualLetterEdit(wrapper(proposal),{...selected,subjectIndex:0}),hash=await mailOpportunityEditContextHash(proposal);
  if(['initial_enquiry','general_enquiry'].includes(proposal.outreachMode)&&!/\b(?:enquiry|inquiry)\b/i.test(validated.subject))fail('initial_enquiry_subject_required',409);
   if(selected.editedDraftId){
-   const previous=await stmt(env.GOOGLE_DB,"SELECT id,revision,base_hash,cv_version_id,selection_json,(SELECT max(h.revision) FROM gp_letter_edits h WHERE h.owner_id=gp_letter_edits.owner_id AND h.opportunity_id=gp_letter_edits.opportunity_id AND json_extract(h.selection_json,'$.kind')='private_mail_opportunity_v1' AND json_extract(h.selection_json,'$.googleSubject')=json_extract(gp_letter_edits.selection_json,'$.googleSubject')) AS head_revision FROM gp_letter_edits WHERE id=? AND owner_id=? AND opportunity_id=? AND profile_id='arash'",selected.editedDraftId,owner,match[1]).first();
+   const previous=await stmt(env.GOOGLE_DB,"SELECT id,revision,base_hash,cv_version_id,selection_json,(SELECT max(h.revision) FROM gp_letter_edits h WHERE h.owner_id=gp_letter_edits.owner_id AND h.opportunity_id=gp_letter_edits.opportunity_id AND json_extract(h.selection_json,'$.kind')='private_mail_opportunity_v1' AND json_extract(h.selection_json,'$.googleSubject')=json_extract(gp_letter_edits.selection_json,'$.googleSubject') AND coalesce(json_extract(h.selection_json,'$.generalTemplate'),'')=coalesce(json_extract(gp_letter_edits.selection_json,'$.generalTemplate'),'')) AS head_revision FROM gp_letter_edits WHERE id=? AND owner_id=? AND opportunity_id=? AND profile_id='arash'",selected.editedDraftId,owner,match[1]).first();
    const identity=parse(previous?.selection_json);
-   if(!previous||previous.revision!==previous.head_revision||previous.base_hash!==hash||previous.cv_version_id!==selected.cvVersionId||identity.kind!==KIND||identity.googleSubject!==proposal.googleSubject)fail('mail_opportunity_edit_context_changed',409);
+   if(!previous||previous.revision!==previous.head_revision||previous.base_hash!==hash||previous.cv_version_id!==selected.cvVersionId||identity.kind!==KIND||identity.googleSubject!==proposal.googleSubject||identity.generalTemplate!==proposal.generalTemplate)fail('mail_opportunity_edit_context_changed',409);
   }
   const id='moedit_'+crypto.randomUUID().replaceAll('-',''),at=new Date().toISOString(),snapshot=proposal.sourceState;
   if(!snapshot||!Number.isSafeInteger(snapshot.updatedAt)||typeof snapshot.dataJson!=='string'||typeof snapshot.draftJson!=='string')fail('mail_opportunity_edit_context_required',409);
-  const selection=JSON.stringify({kind:KIND,googleSubject:proposal.googleSubject,sender:proposal.sender,mailbox:context.mailbox||'primary',ownerParagraphs:{version:'owner-paragraphs-v1',openingParagraph:validated.openingParagraph,closingParagraph:validated.closingParagraph}}),time=Date.now();
+  const selection=JSON.stringify({kind:KIND,googleSubject:proposal.googleSubject,sender:proposal.sender,mailbox:context.mailbox||'primary',...(proposal.generalTemplate?{generalTemplate:proposal.generalTemplate}:{}),ownerParagraphs:{version:'owner-paragraphs-v1',openingParagraph:validated.openingParagraph,closingParagraph:validated.closingParagraph}}),time=Date.now();
   const insert=stmt(env.GOOGLE_DB,`INSERT INTO gp_letter_edits(id,owner_id,profile_id,opportunity_id,cv_version_id,base_hash,selection_json,revision,subject_index,subject,clinic_paragraph,value_paragraph,template_id,previous_id,method,created_at)
    SELECT ?,?,'arash',?,?,?,?,coalesce((SELECT max(revision) FROM gp_letter_edits WHERE owner_id=? AND opportunity_id=?),0)+1,0,?,?,?,NULL,?,'owner_manual_edit',?
    FROM private_mail_opportunities o WHERE o.id=? AND o.owner_id=? AND o.google_sub=? AND o.updated_at=? AND o.data_json=? AND o.draft_json=? AND o.status IN ('suggested','reviewed')

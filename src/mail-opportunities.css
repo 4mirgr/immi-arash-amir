@@ -16,6 +16,21 @@
 .mail-opportunity-failure small{display:block;color:var(--muted,#b1c3da);font-size:.75rem}
 .mail-opportunity-open-list{margin-block:0 .85rem}
 .mail-opportunity-mode.mode-general_enquiry{border-color:#e6bf7265;background:#e6bf7210}
+.mail-opportunity-schedule-options,.mail-opportunity-schedule-status{min-width:0;margin-block:.8rem;padding:.75rem;border:1px solid #45c8ba55;border-radius:.75rem;background:#49cbb810}
+.mail-opportunity-schedule-options summary{display:flex;align-items:center;gap:.45rem;min-height:2rem;color:var(--cyan,#68e5c1);font-weight:650;cursor:pointer}
+.mail-opportunity-schedule-options summary svg{flex:none}
+.mail-opportunity-schedule-form{display:grid;gap:.65rem;margin-block-start:.65rem;min-width:0}
+.mail-opportunity-schedule-form>p,.mail-opportunity-schedule-entry p{margin:0;font-size:.81rem;line-height:1.75}
+.mail-opportunity-schedule-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem}
+.mail-opportunity-schedule-fields>label{display:grid;gap:.35rem;min-width:0;font-size:.81rem}
+.mail-opportunity-schedule-fields select,.mail-opportunity-schedule-fields input{box-sizing:border-box;width:100%;margin:0;min-width:0;min-height:2.6rem}
+.mail-opportunity-schedule-confirm,.mail-opportunity-schedule-status header,.mail-opportunity-schedule-entry{display:flex;align-items:center;flex-wrap:wrap;gap:.55rem;min-width:0;font-size:.82rem}
+.mail-opportunity-schedule-confirm{flex-wrap:nowrap}
+.mail-opportunity-schedule-form>button{justify-self:start;white-space:normal}
+.mail-opportunity-schedule-status header,.mail-opportunity-schedule-entry{justify-content:space-between}
+.mail-opportunity-schedule-entry{border-block-start:1px solid #45c8ba45;padding-block:.55rem;overflow-wrap:anywhere}
+.mail-opportunity-schedule-entry>.mail-opportunity-failure{flex-basis:100%}
+@media(max-width:600px){.mail-opportunity-schedule-fields{grid-template-columns:minmax(0,1fr)}}
 .mail-opportunities-controls{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.8rem;margin-block:1rem}
 .mail-opportunities-controls label{display:flex;flex-direction:column;gap:.35rem;min-width:0;font-size:.84rem}
 .mail-opportunities-controls select{margin:0;width:100%;min-width:0;min-height:2.8rem}

@@ -146,6 +146,32 @@ test('a contact-only public reading prepares a general enquiry only once five da
  }
 });
 
+test('switching a general enquiry template keeps its canonical source draft and selects distinct reviewed copy',async()=>{
+ const f=fixture(),day=86400000,row=f.seed(1,{source_url:origin+'/',created_at:NOW-6*day,received_at:NOW-6*day,data:{sourceUrl:origin+'/'}});
+ const fetcher=async url=>new URL(url).pathname==='/robots.txt'?new Response('',{status:404}):new Response(html('<h1>'+clinic+'</h1><p>Office contact: office@clinic.example.org.</p>'),{headers:{'Content-Type':'text/html'}});
+ await dispatch(f.env,{...f.options,fetcher});
+ const context={userId:OWNER,rootUserId:OWNER,profileId:'arash'},options={writingContext:writing(),now:NOW+30,skipOwnerEdit:true};
+ const direct=await prepareOwnedMailOpportunity(f.env,context,row.id,{cvVersionId:CV},options);
+ const community=await prepareOwnedMailOpportunity(f.env,context,row.id,{cvVersionId:CV,generalTemplate:'community'},options);
+ const directAgain=await prepareOwnedMailOpportunity(f.env,context,row.id,{cvVersionId:CV,generalTemplate:'direct'},options);
+ assert.deepEqual(direct,directAgain);
+ assert.equal(direct.generalTemplate,'direct');assert.equal(community.generalTemplate,'community');
+ assert.notEqual(direct.subject,community.subject);assert.notEqual(direct.emailBody,community.emailBody);assert.notEqual(direct.body,community.body);
+ for(const draft of [direct,community]){
+  assert.equal(draft.outreachMode,'general_enquiry');assert.equal(draft.readyForReview,true);
+  assert.equal(draft.evidenceHash,draft.generalTemplateEvidenceHashes[draft.generalTemplate]);
+  assert.equal(draft.generalTemplates,undefined);
+  assert.match(draft.emailBody,/Level 1 supervision/);assert.match(draft.emailBody,/PESCI and Ahpra registration/);assert.match(draft.emailBody,/sponsor(?:ship)?/i);
+  assert.match(draft.emailBody,/Dr Synthetic Candidate\n\+12345678901\ncandidate@example.org$/);
+  assert(draft.emailBody.includes(clinic));assert(draft.paragraphs.clinic.includes(clinic));
+ }
+ assert.notEqual(direct.evidenceHash,community.evidenceHash);
+ const cached=JSON.parse(f.db.prepare('SELECT draft_json FROM private_mail_opportunities WHERE id=?').get(row.id).draft_json);
+ assert.equal(cached.generalTemplate,'direct');assert.equal(cached.evidenceHash,direct.evidenceHash);assert.equal(cached.generalTemplates.community.evidenceHash,community.evidenceHash);
+ assert.equal(cached.generalTemplates.legacy.subject,'GP enquiry — '+clinic);
+ await assert.rejects(()=>prepareOwnedMailOpportunity(f.env,context,row.id,{cvVersionId:CV,generalTemplate:'legacy'},options),error=>error.code==='invalid_general_mail_template');
+});
+
 test('research refresh reserves oldest-due turns while prioritizing usable evidence on intervening turns',async()=>{
  const f=fixture(),day=86400000,fair=NOW-NOW%(8*60000)+8*60000;
  const unknown=f.seed(1,{created_at:NOW-8*day,received_at:NOW-8*day});

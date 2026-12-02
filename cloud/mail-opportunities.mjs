@@ -7,6 +7,7 @@ import {assessOpportunityFit} from './opportunity-fit.mjs';
 import {composeClinicParagraphs,readGpWritingProfile,suggestEvidencePair,cvEvidencePriority,classifyGpApplicationVariant} from './gp-letter-composer.mjs';
 import {publishedApplicationContact} from './gp-contact-discovery.mjs';
 import {buildGpApplicationEmail,GpMailDocumentError} from './gp-mail-documents.mjs';
+import {buildGeneralMailEnquiry,DEFAULT_GENERAL_MAIL_TEMPLATE,validGeneralMailTemplate} from './gp-general-enquiry.mjs';
 import {assessMailOutreachEvidence,assessGeneralMailOutreachEvidence,inferMailLeadEmployerName,mailLeadPublicURL,mailEmployerPublicURL,verifiedMailApplicationURL,mailInitialEnquiryKey,MAIL_LEAD_DISCOVERY_VERSION} from './mail-lead-discovery.mjs';
 import {applyOwnedMailClinicBankProof} from './mail-clinic-bank-proof.mjs';
 import {hydrateMailOpportunityEdit,handleMailOpportunityEditsRequest} from './mail-opportunity-edits.mjs';
@@ -211,21 +212,45 @@ export async function prepareMailOpportunityDraft(candidate,writingContext={},{n
 async function generalMailOpportunityDraft(candidate,context,writing,mailEnvelope,missing,recipients){
  const outreachMode='general_enquiry',name=candidate.clinicName;
  const envelope={...mailEnvelope,practiceName:name,practiceManager:null};
+ const drafts={direct:null,community:null,legacy:null};
+ if(!missing.length)try{
+  drafts.direct=buildGeneralMailEnquiry(envelope,'direct');
+  drafts.community=buildGeneralMailEnquiry(envelope,'community');
+  drafts.legacy=legacyGeneralMail(envelope,writing);
+ }catch(error){if(!(error instanceof GpMailDocumentError))throw error;missing.push(error.code);}
+ const readyForReview=missing.length===0;
+ const evidence=[outreachMode,candidate.gmailId,candidate.sourceUrl,candidate.contactBasis,context.cvVersionId];
+ for(const [template,entry] of Object.entries(drafts)){
+  const {subject='GP enquiry — '+name,body='',emailBody=null,paragraphs={}}=readyForReview?entry:{};
+  const evidenceHash=await hash(template==='legacy'?[...evidence,body]:[...evidence,template,subject,body,emailBody]);
+  drafts[template]={subject,body,emailBody,paragraphs,evidenceHash};
+ }
+ return {status:readyForReview?'ready_for_review':'needs_evidence',readyForReview,outreachMode,...drafts.direct,mailEnvelope:envelope,variant:writing.variant,recipients,recipient:recipients[0]||null,cvVersionId:UUID.test(context.cvVersionId||'')?context.cvVersionId:null,missing:[...new Set(missing)],factBasis:{kind:'general_enquiry'},writingQuality:{outreachMode},reviewRequired:true,automaticSending:false,generalTemplate:DEFAULT_GENERAL_MAIL_TEMPLATE,generalTemplates:{community:drafts.community,legacy:drafts.legacy}};
+}
+// Previously queued messages have no template marker. Keep their exact body
+// and evidence hash available during live Gmail verification after an upgrade.
+function legacyGeneralMail(envelope,writing){
+ const name=envelope.practiceName;
  const clinic=`I am writing to ${name} to ask whether you would consider a general practitioner seeking a supervised role. If you are open to an initial conversation, I would welcome the chance to learn about your team and the needs of your practice.`;
  const value='I would bring a collaborative approach to the role and would value regular feedback as I become familiar with your systems. I would be happy to discuss my clinical background and how I could support your practice.';
  const subject='GP enquiry — '+name,paragraphs={opening:writing.opening,clinic,value,closing:writing.closing};
- let emailBody=null;
- if(!missing.length)try{emailBody=buildGpApplicationEmail(envelope);}catch(error){if(!(error instanceof GpMailDocumentError))throw error;missing.push(error.code);}
- const body=emailBody?['Dear Practice Manager,',...Object.values(paragraphs),'Kind regards,\n'+writing.signatureName+'\nPhone: '+writing.signaturePhone+'\nEmail: '+writing.signatureEmail+(writing.signatureLinkedIn?'\nLinkedIn: '+writing.signatureLinkedIn:'')].join('\n\n'):'';
- const evidenceHash=await hash([outreachMode,candidate.gmailId,candidate.sourceUrl,candidate.contactBasis,context.cvVersionId,body]);
- return {status:emailBody?'ready_for_review':'needs_evidence',readyForReview:Boolean(emailBody),outreachMode,subject,body,mailEnvelope:envelope,emailBody,variant:writing.variant,recipients,recipient:recipients[0]||null,cvVersionId:UUID.test(context.cvVersionId||'')?context.cvVersionId:null,evidenceHash,missing:[...new Set(missing)],paragraphs,factBasis:{kind:'general_enquiry'},writingQuality:{outreachMode},reviewRequired:true,automaticSending:false};
+ const emailBody=buildGpApplicationEmail(envelope);
+ const body=['Dear Practice Manager,',...Object.values(paragraphs),'Kind regards,\n'+writing.signatureName+'\nPhone: '+writing.signaturePhone+'\nEmail: '+writing.signatureEmail+(writing.signatureLinkedIn?'\nLinkedIn: '+writing.signatureLinkedIn:'')].join('\n\n');
+ return {subject,body,emailBody,paragraphs};
+}
+function selectGeneralMailTemplate(draft,template=DEFAULT_GENERAL_MAIL_TEMPLATE){
+ const {generalTemplates,generalTemplate,...base}=draft;
+ if(template===null)return generalTemplates?.legacy?{...base,...generalTemplates.legacy}:base;
+ if(!validGeneralMailTemplate(generalTemplate)||!generalTemplates)return base;
+ const evidenceHashes={direct:base.evidenceHash,community:generalTemplates.community.evidenceHash};
+ return {...base,...(template==='community'?generalTemplates.community:{}),generalTemplate:template,generalTemplateEvidenceHashes:evidenceHashes};
 }
 function mailOpportunityRestricted(data,now){
  return Boolean(data.sourceReviewRequired||data.publicationClosed||data.sourceRestrictions?.length||data.closesAt&&Date.parse(data.closesAt)<=now||['level1','sponsorship','registration'].some(key=>data.fit?.[key]==='restricted'));
 }
 function generalWaitElapsed(row,now){return row.created_at>0&&now-row.created_at>=GENERAL_WAIT&&row.last_research_at>0;}
 function view(row,now=Date.now()){
- const data=parse(row.data_json),evidence=assessMailOutreachEvidence(data,{now}),priorContact=row.prior_contact?parse(row.prior_contact):null;let draft=row.draft_json?parse(row.draft_json):{status:'not_prepared',missing:['own_profile_context_required']};
+ const data=parse(row.data_json),evidence=assessMailOutreachEvidence(data,{now}),priorContact=row.prior_contact?parse(row.prior_contact):null;let draft=row.draft_json?selectGeneralMailTemplate(parse(row.draft_json)):{status:'not_prepared',missing:['own_profile_context_required']};
  const replyReason=correspondenceReason(row.title);
  const open=['suggested','reviewed'].includes(row.status)&&row.received_at<=now+60000&&!mailOpportunityRestricted(data,now)&&!data.historyGap&&!data.sourceIncomplete&&!replyReason&&!priorContact;
  const elapsed=generalWaitElapsed(row,now),general=elapsed&&open?assessGeneralMailOutreachEvidence(data,{now}):null;
@@ -305,6 +330,7 @@ async function writingContext(context,cvVersionId){
 }
 export async function prepareOwnedMailOpportunity(env,context,id,input={},options={}){
  if(!ID.test(id||''))fail('invalid_mail_opportunity_id');if(input.cvVersionId!==undefined&&!UUID.test(input.cvVersionId))fail('invalid_cv_version');
+ if(input.generalTemplate!==undefined&&!validGeneralMailTemplate(input.generalTemplate))fail('invalid_general_mail_template');
  const {owner,root,account}=await ownedAccount(env,context),row=await first(env.GOOGLE_DB,'SELECT * FROM private_mail_opportunities WHERE id=? AND owner_id=? AND google_sub=?',id,owner,account.google_sub);if(!row)fail('mail_opportunity_not_found',404);if(['source_removed','dismissed'].includes(row.status))fail('mail_opportunity_unavailable',409);
  const replyReason=correspondenceReason(row.title);if(replyReason)fail(replyReason,409);
  const now=Math.max(options.now||Date.now(),Number(row.updated_at)+1);if(row.received_at>now+60000)fail('mail_opportunity_requires_refresh',409);
@@ -316,16 +342,18 @@ export async function prepareOwnedMailOpportunity(env,context,id,input={},option
  const dataJson=JSON.stringify(candidate),draftJson=JSON.stringify(draft),updatedAt=dataJson===row.data_json&&draftJson===row.draft_json?row.updated_at:now;
  const changed=await run(env.GOOGLE_DB,"UPDATE private_mail_opportunities SET data_json=?,draft_json=?,updated_at=?,clinic_name=? WHERE id=? AND owner_id=? AND google_sub=? AND updated_at=? AND data_json=? AND draft_json IS ? AND status IN ('suggested','reviewed') AND EXISTS(SELECT 1 FROM google_accounts a WHERE a.owner_id=private_mail_opportunities.owner_id AND a.google_sub=private_mail_opportunities.google_sub AND a.status='connected')",dataJson,draftJson,updatedAt,candidate.clinicName||'',id,owner,account.google_sub,row.updated_at,row.data_json,row.draft_json);
  if(Number(changed.meta?.changes)!==1)fail('mail_opportunity_changed',409);
- const proposal={id,...draft,clinicName:candidate.clinicName,mailOpportunityContext:{id},googleSubject:account.google_sub,sender:account.email,provenance:candidate.provenance,fit:parse(row.fit_json),private:true};
+ const selected=selectGeneralMailTemplate(draft,input.generalTemplate);
+ const proposal={id,...selected,clinicName:candidate.clinicName,mailOpportunityContext:{id,...(selected.generalTemplate?{generalTemplate:selected.generalTemplate}:{})},googleSubject:account.google_sub,sender:account.email,provenance:candidate.provenance,fit:parse(row.fit_json),private:true};
  if(options.skipOwnerEdit)return {...proposal,...(options.includeSourceState?{sourceState:{updatedAt,dataJson,draftJson}}:{})};
  return hydrateMailOpportunityEdit(env,context,proposal);
 }
-export async function getOwnedMailOpportunityContext(env,userId,selection,fetcher=fetch,accessProvider=getGoogleAccess){
- if(!env.GOOGLE_DB)fail('google_storage_required',503);if(!ID.test(selection?.id||'')||Object.keys(selection).some(k=>!['id','recipient','editedDraftId'].includes(k))||selection.editedDraftId!==undefined&&selection.editedDraftId!==null&&!/^moedit_[a-f0-9]{32}$/.test(selection.editedDraftId))fail('invalid_mail_opportunity_context');
+export async function getOwnedMailOpportunityContext(env,userId,selection,fetcher=fetch,accessProvider=getGoogleAccess,{frozenGeneral=false}={}){
+ if(!env.GOOGLE_DB)fail('google_storage_required',503);if(!ID.test(selection?.id||'')||Object.keys(selection).some(k=>!['id','recipient','editedDraftId','generalTemplate'].includes(k))||selection.editedDraftId!==undefined&&selection.editedDraftId!==null&&!/^moedit_[a-f0-9]{32}$/.test(selection.editedDraftId)||selection.generalTemplate!==undefined&&!validGeneralMailTemplate(selection.generalTemplate))fail('invalid_mail_opportunity_context');
  const access=await accessProvider(env,userId,fetcher);if(!access.subject||!access.scopes?.some(s=>['https://www.googleapis.com/auth/gmail.readonly','https://www.googleapis.com/auth/gmail.modify','https://mail.google.com/'].includes(s)))fail('gmail_read_scope_required',403);
  const row=await first(env.GOOGLE_DB,"SELECT * FROM private_mail_opportunities WHERE id=? AND owner_id=? AND google_sub=? AND status IN ('suggested','reviewed')",selection.id,userId,access.subject);if(!row)fail('mail_opportunity_not_found',404);
  const replyReason=correspondenceReason(row.title);if(replyReason)fail(replyReason,409);
- const now=Date.now(),data=parse(row.data_json),draft=parse(row.draft_json),general=draft.outreachMode==='general_enquiry';
+ const now=Date.now(),data=parse(row.data_json),draft=selectGeneralMailTemplate(parse(row.draft_json),selection.generalTemplate??null),general=frozenGeneral||draft.outreachMode==='general_enquiry';
+ if(!frozenGeneral&&selection.generalTemplate!==undefined&&draft.generalTemplate!==selection.generalTemplate)fail('mail_opportunity_changed_review_required',409);
  if(data.closesAt&&Date.parse(data.closesAt)<=now)fail('mail_opportunity_closed',409);
  if(mailOpportunityRestricted(data,now))fail('mail_opportunity_source_restricted',409);
  if(data.sourceUnavailable)fail('mail_opportunity_source_unavailable',409);
@@ -333,9 +361,11 @@ export async function getOwnedMailOpportunityContext(env,userId,selection,fetche
  if(general){const research=await first(env.GOOGLE_DB,'SELECT last_read_at FROM private_mail_opportunity_research WHERE opportunity_id=? AND owner_id=? AND google_sub=?',row.id,userId,access.subject);if(!generalWaitElapsed({...row,last_research_at:research?.last_read_at},now))fail('mail_opportunity_changed_review_required',409);}
  const proof=general?assessGeneralMailOutreachEvidence(data,{now}):assessMailOutreachEvidence(data,{now});
  if(!proof.verified)fail('mail_opportunity_public_evidence_required',409);
- if(draft.outreachMode!==proof.outreachMode)fail('mail_opportunity_changed_review_required',409);
- if(draft.status!=='ready_for_review'||!draft.body||!draft.subject||!UUID.test(draft.cvVersionId||''))fail('mail_opportunity_draft_not_ready',409);
- if((draft.outreachMode==='job_application'&&now-row.received_at>MAX_AGE)||row.received_at>now+60000)fail('mail_opportunity_requires_refresh',409);
+ if(!frozenGeneral){
+  if(draft.outreachMode!==proof.outreachMode)fail('mail_opportunity_changed_review_required',409);
+  if(draft.status!=='ready_for_review'||!draft.body||!draft.subject||!UUID.test(draft.cvVersionId||''))fail('mail_opportunity_draft_not_ready',409);
+ }
+ if((!general&&draft.outreachMode==='job_application'&&now-row.received_at>MAX_AGE)||row.received_at>now+60000)fail('mail_opportunity_requires_refresh',409);
  const recovery={env,owner:userId,access,accessProvider,refreshed:false};let message;try{message=normalizeMessage(await readGoogleMailJson(fetcher,access.accessToken,'messages/'+encodeURIComponent(row.gmail_id)+'?format=full',recovery));}catch(error){if(error.code==='gmail_not_found')fail('mail_opportunity_source_removed',409);throw error;}if(recovery.access.email?.toLowerCase()!==access.email?.toLowerCase())fail('connection_changed',409);
  if(message.bodyTruncated||message.linksTruncated)fail('mail_opportunity_source_incomplete',409);
  const currentReply=correspondenceReason(message.subject);if(currentReply)fail(currentReply,409);
@@ -344,10 +374,13 @@ export async function getOwnedMailOpportunityContext(env,userId,selection,fetche
   const at=typeof data.contactBasis.readAt==='number'?data.contactBasis.readAt:Date.parse(data.contactBasis.readAt||'');
   if(!safeURL(data.contactBasis.sourceUrl)||!Number.isFinite(at)||at>Date.now()+60000||Date.now()-at>7*DAY)fail('mail_opportunity_contact_requires_refresh',409);
  }
- const recipients=(draft.recipients||[]).filter(validContact),recipient=selection.recipient||recipients[0];if(!recipient||!recipients.includes(recipient))fail('mail_opportunity_recipient_changed',409);
+ const recipients=(frozenGeneral?data.recipients||[data.recipient]:draft.recipients||[]).filter(validContact),recipient=selection.recipient||recipients[0];if(!recipient||!recipients.includes(recipient))fail('mail_opportunity_recipient_changed',409);
+ const sourceIdentity={id:row.id,to:recipient,recipients,googleSubject:access.subject,sourceGmailId:row.gmail_id,sourceFingerprint:data.messageFingerprint,clinicName:data.clinicName,referenceUrl:row.source_url,applicationKey:mailInitialEnquiryKey(data,{now,general})||verifiedMailApplicationURL(data)||(data.key&&!data.key.startsWith('gmail:')?data.key:'email:'+data.messageFingerprint)};
+ const sourceState={updatedAt:row.updated_at,dataJson:row.data_json,draftJson:row.draft_json};
+ if(frozenGeneral)return {...sourceIdentity,sourceState:{...sourceState,frozenGeneral:true}};
  const edited=await hydrateMailOpportunityEdit(env,{userId,profileId:'arash'},{...draft,id:row.id,clinicName:row.clinic_name||data.clinicName,readyForReview:true,googleSubject:access.subject,sender:access.email,provenance:data.provenance},{includeHead:true,...(selection.editedDraftId!==undefined?{editedDraftId:selection.editedDraftId}:{})});
  if(!edited.readyForReview)fail('mail_opportunity_edit_context_changed',409);
- return {id:row.id,outreachMode:edited.outreachMode,to:recipient,recipients,subject:edited.subject,body:edited.body,mailEnvelope:edited.mailEnvelope,cvVersionId:draft.cvVersionId,evidenceHash:draft.evidenceHash,editedDraftId:edited.editedDraftId||null,googleSubject:access.subject,sourceGmailId:row.gmail_id,referenceUrl:row.source_url,applicationKey:mailInitialEnquiryKey(data,{now,general})||verifiedMailApplicationURL(data)||(data.key&&!data.key.startsWith('gmail:')?data.key:'email:'+data.messageFingerprint),sourceState:{updatedAt:row.updated_at,dataJson:row.data_json,draftJson:row.draft_json,...(edited.editHeadRevision===undefined?{}:{ownerEditRevision:edited.editHeadRevision})}};
+ return {...sourceIdentity,outreachMode:edited.outreachMode,...(edited.generalTemplate?{generalTemplate:edited.generalTemplate}:{}),subject:edited.subject,body:edited.body,emailBody:edited.emailBody,mailEnvelope:edited.mailEnvelope,cvVersionId:draft.cvVersionId,evidenceHash:draft.evidenceHash,editedDraftId:edited.editedDraftId||null,sourceState:{...sourceState,...(edited.editHeadRevision===undefined?{}:{ownerEditRevision:edited.editHeadRevision,ownerEditTemplate:edited.generalTemplate||''})}};
 }
 async function payload(request){if(Number(request.headers.get('content-length')||0)>2000)fail('payload_too_large',413);const raw=await request.text();if(raw.length>2000)fail('payload_too_large',413);try{const parsed=JSON.parse(raw||'{}');if(!parsed||Array.isArray(parsed)||typeof parsed!=='object')fail('invalid_payload');return parsed;}catch{fail('invalid_payload');}}
 export async function handleMailOpportunitiesRequest(request,env,context){
@@ -407,7 +440,7 @@ export async function handleMailOpportunitiesRequest(request,env,context){
    return json(result);
   }
   if(request.method==='POST'&&action==='read'){const input=await payload(request);if(Object.keys(input).length)fail('invalid_payload');const changed=await first(env.GOOGLE_DB,"UPDATE private_mail_opportunities SET read_at=?,status=CASE WHEN status='suggested' THEN 'reviewed' ELSE status END WHERE id=? AND owner_id=? AND google_sub=? RETURNING id",Date.now(),id,owner,account.google_sub);if(!changed)fail('mail_opportunity_not_found',404);return json({id,read:true});}
-  if(request.method==='POST'&&action==='prepare'){const input=await payload(request);if(Object.keys(input).some(k=>k!=='cvVersionId'))fail('invalid_payload');return json(await prepareOwnedMailOpportunity(env,context,id,input));}
+  if(request.method==='POST'&&action==='prepare'){const input=await payload(request);if(Object.keys(input).some(k=>!['cvVersionId','generalTemplate'].includes(k)))fail('invalid_payload');return json(await prepareOwnedMailOpportunity(env,context,id,input));}
   return json({error:'method_not_allowed'},405);
  }catch(error){return json({error:/^[a-z_]{3,80}$/.test(error.code||'')?error.code:'mail_opportunities_unavailable'},error.status||503);}
 }
