@@ -52,6 +52,30 @@ test('an employer response arriving after review stops the queued reminder befor
  const queued=await(await f.call('queue',{followUpContext:application.context,subject:'Re: GP application requiring Level 1 supervision',body:'Synthetic follow-up'},f.arash,provider)).json();reply=true;
  const result=await(await f.call('dispatch',{ids:[queued.items[0].id]},f.arash,provider)).json();assert.equal(result.items[0].status,'blocked_follow_up');assert.equal(sends,0);assert.equal(f.db.prepare('SELECT status FROM google_send_queue').get().status,'suppressed');
 });
+test('different follow-up templates for the same thread can submit only one private PDF CV',async()=>{
+ const f=await fixture(),application=sentApplication(f),deliveries=[];
+ const provider=async(url,options)=>{
+  if(url.includes('/messages?'))return Response.json({messages:[]});
+  if(url.includes('/threads/'))return Response.json({id:application.raw.threadId,messages:[application.raw]});
+  deliveries.push(JSON.parse(options.body));return Response.json({id:'follow-up-accepted'});
+ };
+ const input={followUpContext:application.context,subject:'Re: GP application requiring Level 1 supervision',body:'A synthetic brief follow-up.',cvVersionId:ownCV};
+ const preview=await (await f.call('preview',input,f.arash,provider)).json();
+ assert.equal(preview.recipients[0].attachmentName,'Dr Arash Entezar – CV.pdf');
+ const one=(await(await f.call('queue',input,f.arash,provider)).json()).items[0];
+ const two=(await(await f.call('queue',{...input,body:'A different reviewed follow-up.'},f.arash,provider)).json()).items[0];
+ assert.notEqual(one.id,two.id);
+ assert(f.db.prepare('SELECT raw_mime FROM google_send_queue').all().every(row=>row.raw_mime.startsWith('drive-v1.')));
+ const results=await Promise.all([one,two].map(async item=>(await(await f.call('dispatch',{ids:[item.id]},f.arash,provider)).json()).items[0]));
+ assert.deepEqual(results.map(item=>item.status).sort(),['blocked_follow_up','sent']);
+ assert.equal(deliveries.length,1);
+ const mime=Buffer.from(deliveries[0].raw,'base64url').toString('utf8');
+ assert.match(mime,/Content-Type: application\/pdf/);
+ assert.match(mime,/In-Reply-To: <application.original@example.invalid>/);
+ const subsequent=await f.call('queue',{...input,body:'Another synthetic follow-up.'},f.arash,provider);
+ assert.equal(subsequent.status,409);
+ assert.equal((await subsequent.json()).error,'follow_up_already_attempted');
+});
 test('follow-up routing rejects mixed, forged and other-owner contexts without sending',async()=>{
  const f=await fixture(),application=sentApplication(f),base={followUpContext:application.context,subject:'Re: GP application requiring Level 1 supervision',body:'Synthetic follow-up'};
  assert.equal((await f.call('queue',{...base,clinicIds:[clinic(1)]})).status,400);

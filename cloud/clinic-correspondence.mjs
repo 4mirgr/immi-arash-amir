@@ -281,7 +281,8 @@ async function payload(request){
  if(Number(request.headers.get('content-length')||0)>2000)fail(413,'payload_too_large');
  const raw=await request.text();if(new TextEncoder().encode(raw).length>2000)fail(413,'payload_too_large');
  let value;try{value=JSON.parse(raw);}catch{fail(400,'invalid_payload');}
- if(!value||Array.isArray(value)||typeof value!=='object'||Object.keys(value).some(key=>key!=='threadId')||!ID.test(value.threadId||''))fail(400,'invalid_thread_selection');
+ if(!value||Array.isArray(value)||typeof value!=='object'||Object.keys(value).some(key=>!['threadId','followUpTemplate'].includes(key))||!ID.test(value.threadId||''))fail(400,'invalid_thread_selection');
+ if(value.followUpTemplate!==undefined&&!['brief','requirements'].includes(value.followUpTemplate))fail(400,'invalid_follow_up_template');
  return value;
 }
 async function ledgerRows(db,owner,subject,ids){
@@ -294,11 +295,13 @@ async function ownedDraftProfile(context){
  const root=context.rootUserId||context.userId.replace(/:secondary$/,''),profiles=await context.rest('immi_profiles','?select=data&profile_id=eq.'+encodeURIComponent(context.profileId)+'&user_id=eq.'+encodeURIComponent(root));
  const writing=readGpWritingProfile(profiles?.[0]?.data||{});if(!writing.signatureStatus.complete)fail(409,'follow_up_signature_required');return writing;
 }
-function followUpBody(item,writing,context){
+function followUpBody(item,writing,context,template){
  const date=new Date(item.lastSentAt).toLocaleDateString('en-AU',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'});
  const clinic=item.clinicLabel!==item.recipient?item.clinicLabel:'your practice';
+ const signature='Kind regards,\n'+writing.signatureName+'\nPhone: '+writing.signaturePhone+'\nEmail: '+writing.signatureEmail;
+ if(template==='brief')return 'Dear Practice Manager,\n\nI am following up on my email of '+date+' about a GP position with '+clinic+'. I am still interested and would welcome a short call if you are open to discussing my enquiry.\n\nThank you for your time. I would be happy to provide any further information that would help.\n\n'+signature;
  const requirement=context.profileId==='arash'?'I would particularly appreciate your guidance on whether your practice could consider an overseas GP requiring appropriate Level 1 clinical supervision and employer-sponsored work visa arrangements. If there may be a suitable position, I would welcome clarification of the proposed supervision and the information needed to assess the position-specific PESCI and registration requirements.':'If a suitable position is available, I would appreciate your guidance on the next steps and any further information needed to assess my application.';
- return 'Dear Practice Manager,\n\nI am following up on my email of '+date+' regarding a GP position with '+clinic+'. I would be grateful to know whether you have had an opportunity to review my application.\n\n'+requirement+'\n\nPlease let me know a convenient time to discuss how I can support your practice.\n\nKind regards,\n'+writing.signatureName+'\nPhone: '+writing.signaturePhone+'\nEmail: '+writing.signatureEmail;
+ return 'Dear Practice Manager,\n\nI am following up on my email of '+date+' regarding a GP position with '+clinic+'. I would be grateful to know whether you have had an opportunity to review my application.\n\n'+requirement+'\n\nPlease let me know a convenient time to discuss how I can support your practice.\n\n'+signature;
 }
 
 export async function handleClinicCorrespondenceRequest(request,env,context,fetcher=fetch,accessProvider=getGoogleAccess){
@@ -335,7 +338,8 @@ export async function handleClinicCorrespondenceRequest(request,env,context,fetc
    if(!item.followUp.eligible)fail(409,'follow_up_'+item.followUp.reason);
    const followUpContext={messageId:item.followUp.messageId,threadId:item.threadId,to:item.recipient};
    const verified=await getOwnedClinicFollowUpContext(env,owner,followUpContext,fetcher,accessProvider),writing=await ownedDraftProfile(context);
-   return json({kind:'follow_up',subject:verified.subject,body:followUpBody(item,writing,context),recipient:verified.to,threadId:verified.threadId,replyContext:null,followUpContext,reviewRequired:true,automaticSending:false});
+   const followUpTemplate=selection.followUpTemplate||'requirements';
+   return json({kind:'follow_up',subject:verified.subject,body:followUpBody(item,writing,context,followUpTemplate),recipient:verified.to,threadId:verified.threadId,replyContext:null,followUpContext,followUpTemplate,reviewRequired:true,automaticSending:false});
   }
   return json({error:'method_not_allowed'},405);
  }catch(error){return json({error:error.code||'clinic_correspondence_unavailable'},error.status||503);}

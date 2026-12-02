@@ -3,7 +3,7 @@ import { createDocx } from './docx.mjs';
 import { getOwnedMailReplyContext, MailError } from './google-mail.mjs';
 import { getOwnedClinicFollowUpContext } from './clinic-correspondence.mjs';
 import {getOwnedMailOpportunityContext,MailOpportunityError} from './mail-opportunities.mjs';
-import {buildGpApplicationAttachments,buildGpApplicationEmail,GP_APPLICATION_DOCUMENT_VERSION,GpMailDocumentError} from './gp-mail-documents.mjs';
+import {buildGpApplicationAttachments,buildGpApplicationCV,buildGpApplicationEmail,GP_APPLICATION_DOCUMENT_VERSION,GpMailDocumentError} from './gp-mail-documents.mjs';
 
 const LIMIT = 20, MAX_MIME = 1400000, MAX_DRIVE_BYTES=1000000;
 const DRIVE='https://www.googleapis.com/drive/v3/files/';
@@ -76,6 +76,7 @@ async function dispatchScheduleGuard(env,context,rows){
 }
 function scheduledOnly(row){try{return JSON.parse(row.mail_opportunity_context)?.scheduledOnly===true;}catch{return false;}}
 const scheduledSourceHash=source=>hash(JSON.stringify([source.sourceGmailId,source.sourceFingerprint,source.clinicName]));
+const followUpAttempted="owner_id=? AND google_subject=? AND reply_thread_id=? AND follow_up_context IS NOT NULL AND status IN ('sending','sent','delivery_unknown')";
 function validateContext(context){if(!context?.userId||!['arash','amir'].includes(context.profileId)||typeof context.rest!=='function')throw new SendError(403,'workspace_required');}
 async function access(env,userId,fetcher){const value=await getGoogleAccess(env,userId,fetcher);if(!mailbox(value.email)||!value.subject||!value.scopes?.includes('https://www.googleapis.com/auth/gmail.send'))throw new SendError(403,'gmail_send_consent_required');return value;}
 function encodedSubject(subject){
@@ -141,6 +142,7 @@ async function prepare(env,context,payload,fetcher){
     if(reply.googleSubject!==account.subject)throw new SendError(409,'reply_account_changed');
     if(typeof reply.rfcMessageId!=='string'||reply.rfcMessageId.length>998||!/^<[^<>@\s\x00-\x1f\x7f]+@[^<>@\s\x00-\x1f\x7f]+>$/.test(reply.rfcMessageId))throw new SendError(400,'reply_message_header_required');
     if(!mailbox(reply.to))throw new SendError(400,'invalid_reply_recipient');
+    if(followingUp&&await stmt(db,`SELECT 1 AS attempted FROM google_send_queue WHERE ${followUpAttempted} LIMIT 1`,context.userId,account.subject,reply.threadId).first())throw new SendError(409,'follow_up_already_attempted');
   }
   let subject=payload.subject, text=payload.body;
   if(payload.presetId){
@@ -164,6 +166,9 @@ async function prepare(env,context,payload,fetcher){
     if(gpApplication){
       attachments=await buildGpApplicationAttachments({cvText:rows[0].text,practiceName:applicationDocuments.practiceName,coverLetter:applicationDocuments.coverLetter});
       cvHash=await hash(JSON.stringify({version:GP_APPLICATION_DOCUMENT_VERSION,cvHash,cvVersionId:payload.cvVersionId,cvVersion:Number(rows[0].version)||1,attachments:attachments.map(({bytes,...meta})=>meta)}));
+    }else if(followingUp&&context.profileId==='arash'){
+      attachment=await buildGpApplicationCV(rows[0].text);
+      cvHash='follow-up-pdf:'+attachment.hash;
     }else attachment={name:`cv-${context.profileId}-v${Number(rows[0].version)||1}.docx`,bytes:createDocx(rows[0].text)};
   }
   if(payload.driveFileId){attachment=await driveAttachment(env,context,payload,account,fetcher);cvHash='drive:'+attachment.hash;}
@@ -209,7 +214,8 @@ async function enqueue(env,context,payload,fetcher){
      items.push({...publicItem(item.existing),reused:true});continue;
     }
     // Each conditional insert reserves one daily slot atomically, including concurrent requests.
-    const storedMime=data.attachment||data.attachments?await protectDriveMime(env,context.userId,item.raw,Boolean(data.attachments)):item.raw;
+    const encryptMime=data.attachment||data.attachments||item.followUpContext&&item.attachmentName?.endsWith('.pdf');
+    const storedMime=encryptMime?await protectDriveMime(env,context.userId,item.raw,Boolean(data.attachments)):item.raw;
     const insert=(guard='',args=[])=>stmt(db,`INSERT INTO google_send_queue(id,owner_id,profile_id,google_subject,google_email,fingerprint,recipient,subject,raw_mime,cv_version_id,attachment_name,reply_thread_id,follow_up_context,mail_opportunity_context,status,created_at,created_day)
       SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,? WHERE (SELECT count(*) FROM google_send_queue WHERE owner_id=? AND created_day=?)<?${guard}
       ON CONFLICT DO NOTHING RETURNING *`,item.id,context.userId,context.profileId,data.account.subject,data.account.email.toLowerCase(),item.fingerprint,item.email,item.subject,storedMime,item.cvVersionId,item.attachmentName,item.replyThreadId,item.followUpContext,item.mailOpportunityContext,now(),data.createdDay,context.userId,data.createdDay,LIMIT,...args);
@@ -287,11 +293,17 @@ async function dispatch(env,context,payload,fetcher){
     const draftSQL=mailOpportunityGuard?.frozenGeneral?'':" AND o.draft_json=? AND json_extract(o.draft_json,'$.status')='ready_for_review'";
     const opportunitySQL=mailOpportunityGuard?` AND EXISTS(SELECT 1 FROM private_mail_opportunities o WHERE o.id=? AND o.owner_id=google_send_queue.owner_id AND o.google_sub=google_send_queue.google_subject AND o.profile_id='arash' AND o.status IN ('suggested','reviewed') AND o.updated_at=? AND o.data_json=?${draftSQL} AND (json_extract(o.data_json,'$.closesAt') IS NULL OR julianday(json_extract(o.data_json,'$.closesAt'))>julianday('now'))${editSQL})` : '';
     const opportunityArgs=mailOpportunityGuard?[mailOpportunityGuard.id,mailOpportunityGuard.updatedAt,mailOpportunityGuard.dataJson,...(draftSQL?[mailOpportunityGuard.draftJson]:[]),...(editSQL?[...(editTemplate===undefined?[]:[editTemplate]),revision]:[])]:[];
+    const followUpSQL=row.follow_up_context?` AND NOT EXISTS(SELECT 1 FROM google_send_queue WHERE ${followUpAttempted})`:'';
+    const followUpArgs=followUpSQL?[context.userId,account.subject,row.reply_thread_id]:[];
     const claim=await stmt(db,`UPDATE google_send_queue SET status='sending',attempted_at=?,attempt_day=? WHERE id=? AND owner_id=? AND status='queued' AND google_subject=?
       AND NOT EXISTS(SELECT 1 FROM google_send_suppressions WHERE owner_id=? AND email=google_send_queue.recipient)
       AND NOT EXISTS(SELECT 1 FROM mail_automation_suppressions WHERE owner_id=? AND email=google_send_queue.recipient)
-      AND (SELECT count(*) FROM google_send_queue WHERE owner_id=? AND attempt_day=?)<?${scheduleSQL}${opportunitySQL} RETURNING *`,attempted,day,row.id,context.userId,account.subject,context.userId,rootOwner(context),context.userId,day,LIMIT,...scheduleArgs,...opportunityArgs).first();
-    if(!claim){results.push({id:row.id,status:'not_claimed',reason:'suppressed_quota_or_concurrent_claim'});continue;}
+      AND (SELECT count(*) FROM google_send_queue WHERE owner_id=? AND attempt_day=?)<?${scheduleSQL}${opportunitySQL}${followUpSQL} RETURNING *`,attempted,day,row.id,context.userId,account.subject,context.userId,rootOwner(context),context.userId,day,LIMIT,...scheduleArgs,...opportunityArgs,...followUpArgs).first();
+    if(!claim){
+      const alreadyFollowedUp=followUpSQL&&await stmt(db,`SELECT 1 AS attempted FROM google_send_queue WHERE ${followUpAttempted} LIMIT 1`,...followUpArgs).first();
+      if(alreadyFollowedUp)await stmt(db,"UPDATE google_send_queue SET status='suppressed' WHERE id=? AND owner_id=? AND status='queued'",row.id,context.userId).run();
+      results.push({id:row.id,status:alreadyFollowedUp?'blocked_follow_up':'not_claimed',reason:alreadyFollowedUp?'follow_up_already_attempted':'suppressed_quota_or_concurrent_claim'});continue;
+    }
     let final='delivery_unknown',messageId=null;
     try{
       const response=await fetcher('https://gmail.googleapis.com/gmail/v1/users/me/messages/send',{method:'POST',headers:{Authorization:'Bearer '+account.accessToken,'Content-Type':'application/json'},body:JSON.stringify({raw:utf8b64(rawMime).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,''),...(claim.reply_thread_id?{threadId:claim.reply_thread_id}:{})}),signal:AbortSignal.timeout(20000),redirect:'manual'});

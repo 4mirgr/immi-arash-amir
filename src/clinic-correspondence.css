@@ -37,6 +37,18 @@
 .clinic-conversation-next p{font-size:.84rem;margin-block:.3rem}
 .clinic-conversation-next small{font-size:.78rem;color:var(--muted)}
 .clinic-conversation-actions{display:flex;gap:.6rem;flex-wrap:wrap;margin-block-start:.65rem}
+.clinic-follow-up{display:grid;gap:.65rem;padding:.75rem;margin-block-start:.7rem;border:1px solid color-mix(in srgb,var(--clinic-accent) 45%,transparent);border-radius:.7rem;min-width:0}
+.clinic-follow-up-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem;min-width:0}
+.clinic-follow-up label{display:grid;gap:.25rem;min-width:0;font-size:.81rem}
+.clinic-follow-up label select,.clinic-follow-up label textarea{box-sizing:border-box;width:100%;margin:0;min-width:0}
+.clinic-follow-up label textarea{resize:vertical;line-height:1.75;overflow-wrap:anywhere}
+.clinic-follow-up>button{justify-self:start;white-space:normal}
+.clinic-follow-up-subject,.clinic-follow-up-review{overflow-wrap:anywhere}
+.clinic-follow-up-subject{display:flex;flex-wrap:wrap;gap:.4rem}
+.clinic-follow-up-review{display:grid;gap:.3rem;margin:0;font-size:.81rem}
+.clinic-follow-up-review div{display:grid;grid-template-columns:minmax(5rem,auto) 1fr;gap:.5rem}
+.clinic-follow-up-review dd{margin:0}
+@media(max-width:640px){.clinic-follow-up-fields{grid-template-columns:1fr}}
 .clinic-conversation-timeline{list-style:none;padding:0;margin:0;display:grid;gap:.65rem}
 .clinic-conversation-timeline li{padding:.8rem;border-inline-start:3px solid color-mix(in srgb,var(--clinic-accent) 50%,transparent);border-radius:.25rem;background:color-mix(in srgb,var(--clinic-accent) 3%,transparent);min-width:0}
 .clinic-conversation-timeline li.clinic-timeline-received{border-inline-start-color:#b29aff}

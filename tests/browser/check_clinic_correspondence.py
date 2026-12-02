@@ -1,4 +1,4 @@
-"""Real clinic-conversation UI: private scopes, safe draft handoff and recovery.
+"""Real clinic-conversation UI with private scopes, reviewed follow-ups and recovery.
 
 All messages, contacts and identities in this test are synthetic.
 Run: python tests/browser/check_clinic_correspondence.py
@@ -27,7 +27,7 @@ import {ClinicCorrespondence} from 'REPO/src/clinic-correspondence.jsx';
 import 'REPO/src/workspace-style.css';
 window.__cacheReads=0;const originalFetch=window.fetch;window.fetch=(...args)=>{if(String(args[0]).includes('clinic-correspondence?'))window.__cacheReads++;return originalFetch(...args);};
 function Harness(){const[person,setPerson]=useState('arash'),[draft,setDraft]=useState(null),[reply,setReply]=useState(null),[connectionState,setConnectionState]=useState({connected:true});window.__owner=setPerson;window.__connection=setConnectionState;
- const connection={state:{...connectionState,email:person+'@example.invalid'}},secondaryConnection={state:{connected:true,email:person+'2@example.invalid'}};
+ const connection={state:{capabilities:{gmailSend:true},...connectionState,email:person+'@example.invalid'}},secondaryConnection={state:{connected:true,capabilities:{gmailSend:true},email:person+'2@example.invalid'}};
  return <div className={'app '+person+'-workspace'}><main className="main"><ClinicCorrespondence person={person} ownerId={person+'-synthetic-owner'} connection={connection} secondaryConnection={secondaryConnection} onSettings={()=>{window.__settings=(window.__settings||0)+1;}} onReply={setReply} onPrepare={setDraft} notify={()=>{}}/><output data-draft>{draft?JSON.stringify(draft):''}</output><output data-reply>{reply?JSON.stringify(reply):''}</output></main></div>;
 }createRoot(document.getElementById('root')).render(<Harness/>);
 """.replace("REPO", repo.as_posix())
@@ -40,6 +40,9 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 
 errors, writes, reads, deferred = [], [], [], []
 scenario = "normal"
+own_cv = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+queue_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+queued_followup = None
 
 
 def response(person, mailbox, suffix=""):
@@ -51,9 +54,14 @@ def response(person, mailbox, suffix=""):
 
 
 def route(request):
+    global queued_followup
     parsed = urlparse(request.request.url)
     query = parse_qs(parsed.query)
     person, mailbox = query.get("profile", ["arash"])[0], query.get("mailbox", ["primary"])[0]
+    sender = person + ("2" if mailbox == "secondary" else "") + "@example.invalid"
+    if parsed.path == "/api/cv/versions":
+        request.fulfill(json=[{"id": own_cv, "name": "Synthetic approved CV", "version": 1, "profileId": person, "userId": person+"-synthetic-owner", "isDefault": True}, {"id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "name": "Foreign CV", "profileId": "amir", "userId": "other"}])
+        return
     if request.request.method == "GET":
         offset = int(query.get("offset", ["0"])[0])
         reads.append((person, mailbox, offset))
@@ -64,6 +72,14 @@ def route(request):
             request.fulfill(status=503, json={"error":"storage_daily_read_limit","retryAfterSeconds":720})
             return
         data = response(person, mailbox)
+        if scenario == "statuses":
+            waiting, reply = data["items"]
+            data["items"].extend([
+                {**waiting, "id": "future", "threadId": "future", "clinicLabel": "Not due clinic", "followUp": {"eligible": False, "reason": "not_due"}},
+                {**reply, "id": "ack", "threadId": "ack", "clinicLabel": "Acknowledging clinic", "status": "acknowledgement"},
+                {**reply, "id": "leave", "threadId": "leave", "clinicLabel": "Out of office clinic", "status": "out_of_office"},
+                {**reply, "id": "declined", "threadId": "declined", "clinicLabel": "Declining clinic", "status": "rejected", "contactStop": "rejected"},
+            ])
         if scenario in ["archive_gap", "unreadable_only", "full_complete", "inconsistent_complete"]:
             data["coverage"]["reader"].update({"archiveComplete": True, "backfillComplete": True, "pendingMessageCount": 0, "pendingThreadMessageCount": 0, "historyPendingCount": 0, "historyCaughtUp": True})
             if scenario in ["archive_gap", "inconsistent_complete"]:
@@ -93,8 +109,24 @@ def route(request):
             return
         request.fulfill(json={"synced": 2, "providerReads": 5, "moreSent": True})
     elif parsed.path.endswith("/draft"):
-        assert json.loads(request.request.post_data) == {"threadId": "threadWaiting"}
-        request.fulfill(json={"kind": "follow_up", "subject": "Re: Synthetic GP application", "body": "Synthetic follow-up for review only.", "recipient": person + "-clinic@example.invalid", "threadId": "threadWaiting", "followUpContext": {"messageId": "messageSent", "threadId": "threadWaiting", "to": person + "-clinic@example.invalid"}, "replyContext": None, "reviewRequired": True})
+        selection = json.loads(request.request.post_data)
+        template = selection.get("followUpTemplate", "requirements")
+        assert selection["threadId"] == "threadWaiting" and template in ["brief", "requirements"]
+        request.fulfill(json={"kind": "follow_up", "subject": "Re: Synthetic GP application", "body": "Synthetic " + template + " follow-up for review.", "recipient": person + "-clinic@example.invalid", "threadId": "threadWaiting", "followUpTemplate": template, "followUpContext": {"messageId": "messageSent", "threadId": "threadWaiting", "to": person + "-clinic@example.invalid"}, "replyContext": None, "reviewRequired": True})
+    elif parsed.path in ["/api/google/mail/preview", "/api/google/mail/queue"]:
+        payload = json.loads(request.request.post_data)
+        assert payload["followUpContext"] == {"messageId": "messageSent", "threadId": "threadWaiting", "to": person + "-clinic@example.invalid"}
+        assert payload["cvVersionId"] == own_cv
+        recipient = {"recipient": payload["followUpContext"]["to"], "replyThreadId": payload["followUpContext"]["threadId"], "subject": payload["subject"], "cvVersionId": payload["cvVersionId"], "attachmentName": "Dr Arash Entezar – CV.pdf"}
+        if parsed.path.endswith("/preview"):
+            request.fulfill(json={"sender": sender, "recipients": [recipient], "excluded": []})
+            return
+        assert payload["body"] == "Synthetic reviewed edit."
+        queued_followup = {"id": queue_id, "subject": payload["subject"], "status": "queued", "sender": sender, "recipient": recipient["recipient"], "cvVersionId": own_cv, "replyThreadId": "threadWaiting", "reused": False}
+        request.fulfill(json={"items": [queued_followup], "excluded": []})
+    elif parsed.path.endswith("/dispatch"):
+        assert queued_followup and json.loads(request.request.post_data) == {"ids": [queue_id]}
+        request.fulfill(json={"items": [{"id": queue_id, "status": "sent", "gmailMessageId": "syntheticReceipt"}]})
     else:
         raise AssertionError("Unexpected mutation: " + parsed.path)
 
@@ -127,11 +159,34 @@ with sync_playwright() as playwright:
     expect(waiting.get_by_role("button", name="آماده‌کردن پیگیری برای بازبینی", exact=True)).to_be_visible()
     expect(waiting.get_by_text("اسپانسرشیپ ویزای کار", exact=True)).to_be_visible()
     waiting.get_by_role("button", name="آماده‌کردن پیگیری برای بازبینی", exact=True).click()
-    expect(page.locator("[data-draft]")).to_contain_text('"kind":"follow_up"')
-    draft = json.loads(page.locator("[data-draft]").inner_text())
-    assert draft["mailbox"] == "primary" and draft["reviewRequired"] is True
-    assert draft["followUpContext"]["messageId"] == "messageSent"
+    form = waiting.locator(".clinic-follow-up")
+    text = form.get_by_role("textbox", name="متن پیگیری", exact=True)
+    expect(text).to_have_value("Synthetic brief follow-up for review.")
+    expect(form.get_by_role("combobox", name="رزومهٔ پیوست", exact=True)).to_have_value(own_cv)
+    expect(form.locator("option").filter(has_text="Foreign CV")).to_have_count(0)
     assert len(writes) == 1 and writes[0][0].endswith("/draft"), writes
+    form.get_by_role("combobox", name="قالب پیگیری", exact=True).select_option("requirements")
+    form.get_by_role("button", name="استفاده از قالب انتخاب‌شده", exact=True).click()
+    expect(text).to_have_value("Synthetic requirements follow-up for review.")
+    form.get_by_role("button", name="بازبینی گیرنده و پیوست", exact=True).click()
+    reviewed = form.get_by_role("button", name="تأیید و ارسال پیگیری از Gmail", exact=True)
+    expect(reviewed).to_be_visible()
+    expect(form.locator(".clinic-follow-up-review")).to_contain_text("Dr Arash Entezar – CV.pdf")
+    text.fill("Synthetic reviewed edit.")
+    expect(reviewed).to_have_count(0)
+    filters = panel.get_by_role("combobox", name="نمایش مکاتبات", exact=True)
+    filters.select_option("reply")
+    expect(form).to_have_count(0)
+    filters.select_option("waiting")
+    waiting.locator("summary").click()
+    expect(text).to_have_value("Synthetic reviewed edit.")
+    form.get_by_role("button", name="بازبینی گیرنده و پیوست", exact=True).click()
+    expect(reviewed).to_be_visible()
+    assert not [entry for entry in writes if entry[0].endswith(("/queue", "/dispatch"))]
+    reviewed.click()
+    expect(form.get_by_role("status")).to_contain_text("Gmail ارسال پیگیری را تأیید کرد")
+    assert [entry[0] for entry in writes if entry[0].endswith(("/queue", "/dispatch"))] == ["/api/google/mail/queue", "/api/google/mail/dispatch"]
+    filters.select_option("all")
     replied.locator("summary").click()
     expect(replied).to_contain_text("مدارک خواسته‌شده را از متن پاسخ استخراج کنید")
     expect(replied.get_by_role("button", name="آماده‌کردن پیگیری برای بازبینی", exact=True)).to_have_count(0)
@@ -196,7 +251,7 @@ with sync_playwright() as playwright:
     expect(cards.first.locator("summary strong")).to_have_text("arash secondary clinic replied")
     waiting.locator("summary").click()
     waiting.get_by_role("button", name="آماده‌کردن پیگیری برای بازبینی", exact=True).click()
-    expect(page.locator("[data-draft]")).to_contain_text('"mailbox":"secondary"')
+    expect(waiting.locator(".clinic-follow-up")).to_be_visible()
     assert writes[-1][2] == "secondary"
 
     # A delayed response cannot repopulate another owner's workspace or a later
@@ -253,8 +308,18 @@ with sync_playwright() as playwright:
     for node in panel.locator("[aria-label],input[placeholder]").all():
         assert not re.search(r'[\u0600-\u06ff]', (node.get_attribute("aria-label") or "") + (node.get_attribute("placeholder") or ""))
     assert not page.evaluate("document.documentElement.scrollWidth>innerWidth"), "Mobile overflow"
-    assert all(path.endswith("/sync") or path.endswith("/draft") for path, _, _, _ in writes), writes
+    scenario = "statuses"
+    panel.get_by_role("button", name="Read and continue the Gmail review", exact=True).click()
+    expect(cards).to_have_count(6)
+    english_filters = panel.get_by_role("combobox", name="Show conversations", exact=True)
+    for selected_filter, counts in [("waiting", 2), ("due", 1), ("reply", 1), ("automatic", 2), ("closed", 1)]:
+        english_filters.select_option(selected_filter)
+        expect(cards).to_have_count(counts)
+        if selected_filter in ["automatic", "closed"]:
+            cards.first.locator("summary").click()
+            expect(cards.first.get_by_role("button", name="Prepare a follow-up for review", exact=True)).to_have_count(0)
+    assert len([entry for entry in writes if entry[0].endswith("/dispatch")]) == 1, writes
     assert not errors, errors
     browser.close()
 server.shutdown()
-print("PASS clinic correspondence: all-mail/sent/received counters, archive versus full-reading completion, history gaps and unreadable bodies, private owner/mailbox recovery, English and mobile layout; no sends.")
+print("PASS clinic correspondence: private owner/mailbox recovery, cached coverage, distinct status filters, two inline templates, exact own CV and reviewed synthetic follow-up, and bilingual mobile layout.")

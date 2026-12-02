@@ -132,13 +132,19 @@ test('the entire live follow-up check refreshes at most once across thread and n
 test('a reviewed draft includes the owner signature, keeps sponsorship separate, and creates no transport',async()=>{
  const f=fixture();f.save(sent());f.mark();let restCalls=0;
  const context={...owner,rest:async(table,query)=>{restCalls++;assert.equal(table,'immi_profiles');assert.match(query,/user_id=eq.correspondence-arash/);return [{data:{name:'Synthetic Applicant',planning:{gpApplicationWriting:{confirmedByOwner:true,writingVersion:'human-four-paragraph-v1',openingParagraph:'I am a general practitioner applying for an appropriately supervised medical position.',closingParagraph:'Please let me know a convenient time to discuss how I can support your practice.',signaturePhone:'+61 200000000',signatureEmail:'applicant@example.invalid'}}}}];}};
- const response=await handleClinicCorrespondenceRequest(new Request('https://app.example.invalid/api/google/clinic-correspondence/draft',{method:'POST',body:JSON.stringify({threadId:'thread1'})}),f.env,context,f.fetcher,f.provider);
+ const draft=async changes=>handleClinicCorrespondenceRequest(new Request('https://app.example.invalid/api/google/clinic-correspondence/draft',{method:'POST',body:JSON.stringify({threadId:'thread1',...changes})}),f.env,context,f.fetcher,f.provider);
+ const response=await draft();
  assert.equal(response.status,200);const data=await response.json();assert.equal(restCalls,1);assert.equal(data.kind,'follow_up');assert.equal(data.reviewRequired,true);assert.equal(data.automaticSending,false);assert.equal(data.replyContext,null);assert.deepEqual(data.followUpContext,{messageId:'sent1',threadId:'thread1',to:'manager@practice.example.invalid'});assert.match(data.body,/Level 1 clinical supervision and employer-sponsored work visa arrangements/);assert.match(data.body,/Phone: \+61 200000000\nEmail: applicant@example.invalid/);
+ assert.equal(data.followUpTemplate,'requirements');assert.deepEqual(await(await draft({followUpTemplate:'requirements'})).json(),data);
+ const briefResponse=await draft({followUpTemplate:'brief'});assert.equal(briefResponse.status,200);
+ const brief=await briefResponse.json();assert.equal(brief.followUpTemplate,'brief');assert.equal(brief.subject,data.subject);assert.deepEqual(brief.followUpContext,data.followUpContext);
+ assert(brief.body.length<data.body.length);assert.match(brief.body,/I am still interested and would welcome a short call/);assert.match(brief.body,/Phone: \+61 200000000\nEmail: applicant@example.invalid/);assert.equal(brief.automaticSending,false);
+ const invalid=await draft({followUpTemplate:'custom'});assert.equal(invalid.status,400);assert.equal((await invalid.json()).error,'invalid_follow_up_template');assert.equal(restCalls,3);
  const tables=f.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row=>row.name);assert.ok(!tables.includes('google_send_queue'));
 });
 test('a reply found during live drafting returns a safe blocking code and never reads or borrows a profile signature',async()=>{
  const f=fixture();f.save(sent());f.mark();let profiles=0;
- const response=await handleClinicCorrespondenceRequest(new Request('https://app.example.invalid/api/google/clinic-correspondence/draft',{method:'POST',body:JSON.stringify({threadId:'thread1'})}),f.env,{...owner,rest:async()=>{profiles++;return [];}},async()=>Response.json({id:'thread1',messages:[raw(sent()),raw(reply('Please send your CV.'))]}),f.provider);
+ const response=await handleClinicCorrespondenceRequest(new Request('https://app.example.invalid/api/google/clinic-correspondence/draft',{method:'POST',body:JSON.stringify({threadId:'thread1',followUpTemplate:'brief'})}),f.env,{...owner,rest:async()=>{profiles++;return [];}},async()=>Response.json({id:'thread1',messages:[raw(sent()),raw(reply('Please send your CV.'))]}),f.provider);
  assert.equal(response.status,409);assert.equal((await response.json()).error,'follow_up_reply_received');assert.equal(profiles,0);
 });
 test('minimal stop receipts survive raw-mail expiry and grant replacement while raw mail remains private',async()=>{

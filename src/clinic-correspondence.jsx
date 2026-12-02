@@ -1,5 +1,5 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
-import {ArrowLeft,Mail,RefreshCw,Search} from 'lucide-react';
+import {ArrowLeft,FileText,Mail,RefreshCw,Search,Send} from 'lucide-react';
 import {api,apiRetryAt,storageDailyReadLimitNotice} from './api';
 import {googleAccountLabel} from './google-account-labels.mjs';
 import {interfaceLocale,useInterfaceLanguage} from './interface-locale.mjs';
@@ -15,6 +15,13 @@ const labels={
  follow_up_new_correspondence_requires_review:['مکاتبهٔ تازه‌ای از این مرکز پیدا شد؛ ابتدا Gmail را دوباره بخوانید و پاسخ را بررسی کنید. پیش‌نویس پیگیری آماده یا ارسال نشد.','New correspondence from this clinic was found. Refresh Gmail and review it first. No follow-up draft was prepared or sent.'],follow_up_signature_required:['نام و اطلاعات تماس در امضای نامه کامل نیست؛ آن را در تنظیمات نامه‌های همین پروفایل تکمیل کنید.','Your letter signature needs a name and complete contact details. Complete it in this profile’s letter settings.'],thread_manual_review_required:['این رشته طولانی است و به بررسی مستقیم در Gmail نیاز دارد.','This conversation is too long for this review and needs checking directly in Gmail.'],
  reply_received:['پاسخ مرکز','Clinic reply'],
  follow_up_reply_received:['پاسخ تازه‌ای پیدا شد. ابتدا آن را در همین رشته بررسی کنید.','A new reply was found. Review it in the conversation first.'],
+ follow_up_already_attempted:['برای این رشته قبلاً برای ارسال پیگیری اقدام شده است. نتیجه را در همان رشته یا پوشهٔ Sent این Gmail بررسی کنید.','A follow-up was already attempted for this thread. Check the original conversation or this Gmail account’s Sent folder.'],
+ follow_up_preview_unavailable:['پیش‌نمایش قابل تأیید نیست. گیرنده، وضعیت اتصال و اطلاعات پیوست را بررسی کنید.','This preview could not be approved. Check the recipient, connection and attachment details.'],
+ follow_up_queue_exists:['این پیگیری قبلاً در صف ارسال همین حساب ثبت شده است. وضعیت آن را در صف بررسی کنید.','This follow-up already exists in this mailbox’s send queue. Check its status there.'],
+ follow_up_queue_unconfirmed:['رسید ثبت در صف دریافت نشد. پیش از هر اقدام، وضعیت این پیام را در صف همین صندوق بررسی کنید.','The queue receipt was not confirmed. Check this mailbox’s send queue before taking another action.'],
+ follow_up_delivery_unconfirmed:['نتیجهٔ ارسال روشن نیست. پوشهٔ Sent همین Gmail را بررسی کنید.','Delivery is unconfirmed. Check this Gmail account’s Sent folder.'],
+ suppressed:['این گیرنده در فهرست عدم ارسال همین حساب است.','This recipient is on this account’s suppression list.'],
+ daily_quota_reached:['سقف ارسال این صندوق برای امروز پر شده است.','This mailbox has reached its daily sending limit.'],
  review_offer_and_requirements:['متن پیشنهاد را بخوانید و ظرفیت نظارت Level 1، سوپروایزر، مدارک PESCI و اسپانسرشیپ را از کارفرما مکتوب بپرسید.','Read the offer and ask the employer to confirm Level 1 capacity, the supervisor, PESCI documentation and visa sponsorship in writing.'],
  arrange_interview:['زمان گفت‌وگو را هماهنگ کنید و سؤال‌های مربوط به نظارت و اسپانسرشیپ را آماده کنید.','Arrange the discussion and prepare your questions about supervision and sponsorship.'],
  prepare_requested_documents:['مدارک خواسته‌شده را از متن پاسخ استخراج کنید و پیش از پیوست، نسخهٔ هر مدرک را بررسی کنید.','Check the reply for the requested documents and verify each version before attaching it.'],
@@ -25,14 +32,49 @@ const labels={
 const closed=new Set(['rejected','bounced','do_not_contact']);
 const replyPriority=['offer_mentioned','interview','documents_requested','reply_received'];
 const replyActions={offer_mentioned:'review_offer_and_requirements',interview:'arrange_interview',documents_requested:'prepare_requested_documents',reply_received:'read_and_respond'};
+const automatic=new Set(['acknowledgement','out_of_office']);
+const canFollowUp=item=>item?.status==='waiting'&&!item.contactStop&&item.followUp?.eligible===true;
+const CV_ID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+const sameAddress=(left,right)=>typeof left==='string'&&typeof right==='string'&&left.toLowerCase()===right.toLowerCase();
+function ownCvVersions(value,person,ownerId){
+ const versions=Array.isArray(value)?value:Array.isArray(value?.versions)?value.versions:[];
+ return versions.filter(row=>CV_ID.test(row?.id||'')&&(!row.profileId||row.profileId===person)&&(!row.profile_id||row.profile_id===person)&&(!row.userId||row.userId===ownerId)&&(!row.user_id||row.user_id===ownerId))
+  .sort((a,b)=>Number(b.version||0)-Number(a.version||0)||(Date.parse(b.createdAt||b.created_at||'')||0)-(Date.parse(a.createdAt||a.created_at||'')||0));
+}
 const priority=item=>{
  if(item.contactStop||closed.has(item.status))return 6;
  const index=replyPriority.indexOf(item.status);
- return index>=0?index:item.followUp?.eligible?4:5;
+ return index>=0?index:canFollowUp(item)?4:5;
 };
+function matchesFilter(item,filter){
+ if(filter==='waiting')return item.status==='waiting'&&!item.contactStop;
+ if(filter==='due')return canFollowUp(item);
+ if(filter==='reply')return replyPriority.includes(item.status)&&!item.contactStop;
+ if(filter==='automatic')return automatic.has(item.status)&&!item.contactStop;
+ if(filter==='closed')return Boolean(item.contactStop)||closed.has(item.status);
+ return filter!=='action'||priority(item)<=4;
+}
 const REFRESH_INTERVAL=5*60*1000;
 const dateNumber=value=>{const number=typeof value==='number'?value:Date.parse(value||'');return Number.isFinite(number)&&number>0?number:0;};
 const permissionError=code=>/not_connected|reconnect_required|gmail_(?:read_)?scope|invalid_grant/.test(code);
+
+function ClinicFollowUpForm({state,versions,english,editable,busy,canSend,onChange,onPrepare,onReview,onSend,onSettings}){
+ const t=(fa,en)=>english?en:fa,review=state.review,templateReady=state.template===state.draft.followUpTemplate,blocked=!editable||Boolean(busy)||Boolean(state.outcome);
+ const outcome=state.outcome==='sent'?t('Gmail ارسال پیگیری را تأیید کرد.','Gmail confirmed the follow-up was sent.'):labels[state.outcome]?.[english?1:0]||t('نتیجهٔ پیگیری را در همین صندوق بررسی کنید.','Check this follow-up’s outcome in the same mailbox.');
+ return <section className="clinic-follow-up" aria-label={t('بازبینی و ارسال پیگیری','Review and send a follow-up')}>
+  <div className="clinic-follow-up-fields">
+   <label>{t('قالب پیگیری','Follow-up template')}<select value={state.template} disabled={blocked} onChange={event=>onChange({template:event.target.value,review:null})}><option value="brief">{t('یادآوری کوتاه','Brief check-in')}</option><option value="requirements">{t('مستقیم · نظارت و اسپانسرشیپ','Direct · supervision and sponsorship')}</option></select></label>
+   <label>{t('رزومهٔ پیوست','CV attachment')}<select value={state.cvId} disabled={blocked} onChange={event=>onChange({cvId:event.target.value,review:null})}><option value="">{t('بدون پیوست','No attachment')}</option>{versions.map(cv=><option key={cv.id} value={cv.id}>{cv.name||'CV'}{(cv.isDefault||cv.is_default)?t(' · پیش‌فرض',' · Default'):''}</option>)}</select></label>
+  </div>
+  {!templateReady&&<button type="button" className="secondary" disabled={blocked} onClick={onPrepare}>{t('استفاده از قالب انتخاب‌شده','Use the selected template')}</button>}
+  <p className="clinic-follow-up-subject"><strong>{t('موضوع','Subject')}</strong><bdi dir="ltr" data-no-translate>{state.draft.subject}</bdi></p>
+  <label>{t('متن پیگیری','Follow-up message')}<textarea value={state.body} rows={7} maxLength={50000} dir="ltr" data-no-translate disabled={blocked} onChange={event=>onChange({body:event.target.value,review:null})}/></label>
+  {!canSend&&!state.outcome&&<button type="button" className="secondary" onClick={onSettings}>{t('بررسی دسترسی ارسال همین Gmail','Check this Gmail account’s send permission')}</button>}
+  {state.outcome&&<p className="notice" role="status">{outcome}</p>}
+  {review&&<dl className="clinic-follow-up-review" aria-label={t('فرستنده، گیرنده و پیوست بازبینی‌شده','Reviewed sender, recipient and attachment')}><div><dt>{t('فرستنده','Sender')}</dt><dd><bdi dir="ltr">{review.sender}</bdi></dd></div><div><dt>{t('گیرنده','Recipient')}</dt><dd><bdi dir="ltr">{review.recipient.recipient}</bdi></dd></div><div><dt>{t('پیوست','Attachment')}</dt><dd><bdi>{review.recipient.attachmentName||t('بدون پیوست','No attachment')}</bdi></dd></div></dl>}
+  {!state.outcome&&<div className="clinic-conversation-actions">{review?<button type="button" className="primary" disabled={blocked||!canSend} onClick={onSend}>{busy==='followUpSend'?<RefreshCw size={16} className="spin"/>:<Send size={16}/>} {busy==='followUpSend'?t('در حال ارسال پیگیری…','Sending follow-up…'):t('تأیید و ارسال پیگیری از Gmail','Confirm and send follow-up with Gmail')}</button>:<button type="button" className="secondary" disabled={blocked||!canSend||!templateReady||!state.body.trim()} onClick={onReview}><FileText size={16}/>{busy==='followUpPreview'?t('در حال بازبینی…','Reviewing…'):t('بازبینی گیرنده و پیوست','Review recipient and attachment')}</button>}</div>}
+ </section>;
+}
 
 /** Private, cached conversation summaries. Reading never grants send approval. */
 export function ClinicCorrespondence({person,ownerId,connection,secondaryConnection,onReply,onPrepare,onSettings,notify,cloud=true}){
@@ -45,6 +87,10 @@ export function ClinicCorrespondence({person,ownerId,connection,secondaryConnect
  const scope=JSON.stringify([accountScope,generation.current.id]);
  const scopeRef=useRef(scope),flight=useRef(null),mounted=useRef(true),retry=useRef({scope:null,until:0});scopeRef.current=scope;
  const [snapshot,setSnapshot]=useState(null),[busy,setBusy]=useState(null),[error,setError]=useState(null),[lastRead,setLastRead]=useState(null),snapshotRef=useRef(null);snapshotRef.current=snapshot;
+ const [followUps,setFollowUps]=useState({scope:null,items:{}}),[cvChoices,setCvChoices]=useState({scope:null,items:[]});
+ const currentFollowUps=followUps.scope===scope?followUps.items:{},versions=cvChoices.scope===scope?cvChoices.items:[];
+ const sameScope=()=>mounted.current&&scopeRef.current===scope;
+ const canSend=google.connected&&google.capabilities?.gmailSend===true;
  const current=snapshot?.scope===scope?snapshot.data:null,busyHere=busy?.scope===scope?busy.kind:'',requestError=error?.scope===scope?error:null,errorHere=requestError?.code;
  const onCooldown=()=>retry.current.scope===scope&&retry.current.until>Date.now();
  const coolingDown=onCooldown();
@@ -55,6 +101,15 @@ export function ClinicCorrespondence({person,ownerId,connection,secondaryConnect
   setError({scope,kind,code:e.code||e.message||'temporary_failure',retryAt:until?new Date(until).toISOString():undefined});
  }
  const path=`google/clinic-correspondence?profile=${encodeURIComponent(person)}&mailbox=${mailbox}&limit=50`;
+ const mailboxQuery=`?profile=${encodeURIComponent(person)}&mailbox=${mailbox}`;
+ const post=(path,input)=>api(path+mailboxQuery,{method:'POST',body:JSON.stringify(input)});
+ function updateFollowUp(item,update){
+  if(!sameScope())return;
+  setFollowUps(previous=>{
+   const items=previous.scope===scope?previous.items:{};
+   return {scope,items:{...items,[item.id]:{...items[item.id],...update}}};
+  });
+ }
  const named=code=>labels[code]?.[english?1:0]||t('نیازمند بررسی متن مکاتبه','Review the correspondence');
  const date=value=>{const number=dateNumber(value);return number?new Date(number).toLocaleString(interfaceLocale('fa-IR'),{timeZone:'Asia/Tehran',dateStyle:'medium',timeStyle:'short'}):t('زمان ثبت نشده','Date unavailable');};
  const load=useCallback(async()=>{
@@ -83,10 +138,69 @@ export function ClinicCorrespondence({person,ownerId,connection,secondaryConnect
   finally{if(flight.current===operation)flight.current=null;if(mounted.current&&scopeRef.current===scope){setBusy(null);await load();}}
  }
  async function prepare(item){
-  if(flight.current?.scope===scope||onCooldown())return;const operation={scope};flight.current=operation;setBusy({scope,kind:item.id});setError(null);
-  try{const draft=await api(`google/clinic-correspondence/draft?profile=${encodeURIComponent(person)}&mailbox=${mailbox}`,{method:'POST',body:JSON.stringify({threadId:item.threadId})});if(!mounted.current||scopeRef.current!==scope)return;onPrepare?.({...draft,mailbox});notify?.(t('پیش‌نویس پیگیری آماده شد؛ متن، گیرنده و پیوست را پیش از ارسال بررسی کنید.','The follow-up draft is ready. Review its text, recipient and attachment before sending.'));}
+  if(flight.current?.scope===scope||onCooldown()||!canFollowUp(item))return;
+  const previous=currentFollowUps[item.id],inline=person==='arash',template=previous?.template||'brief',operation={scope};flight.current=operation;setBusy({scope,kind:item.id});setError(null);
+  try{
+   const draftRequest=post('google/clinic-correspondence/draft',{threadId:item.threadId,...(inline?{followUpTemplate:template}:{})});
+   const [draft,cvs]=await Promise.all([draftRequest,inline&&cvChoices.scope!==scope?api(`cv/versions?profile=${encodeURIComponent(person)}`).then(value=>ownCvVersions(value,person,ownerId)):Promise.resolve(versions)]);
+   if(!sameScope())return;
+   if(!inline){onPrepare?.({...draft,mailbox});notify?.(t('پیش‌نویس پیگیری آماده شد. متن و پیوست را پیش از ارسال بازبینی کنید.','The follow-up draft is ready. Review the text and attachment before sending.'));return;}
+   if(draft.threadId!==item.threadId||draft.followUpTemplate!==template||draft.followUpContext?.threadId!==item.threadId||!draft.followUpContext?.messageId||!sameAddress(draft.followUpContext?.to,item.recipient)||!sameAddress(draft.recipient,item.recipient)||typeof draft.subject!=='string'||typeof draft.body!=='string')throw Error('follow_up_preview_unavailable');
+   setCvChoices({scope,items:cvs});
+   const preferred=cvs.find(cv=>cv.isDefault||cv.is_default)||cvs[0];
+   updateFollowUp(item,{template,draft,body:draft.body,cvId:previous?.cvId??preferred?.id??'',review:null,outcome:null});
+  }
   catch(e){reportError('prepare',e);}
   finally{if(flight.current===operation)flight.current=null;if(mounted.current&&scopeRef.current===scope)setBusy(null);}
+ }
+ async function previewFollowUp(item){
+  const draft=currentFollowUps[item.id];
+  if(flight.current?.scope===scope||onCooldown()||!canSend||!canFollowUp(item)||!draft?.body?.trim()||draft.outcome||draft.template!==draft.draft?.followUpTemplate)return;
+  const operation={scope};flight.current=operation;setBusy({scope,kind:'followUpPreview'});setError(null);
+  updateFollowUp(item,{review:null});
+  try{
+   const {messageId,threadId,to}=draft.draft.followUpContext;
+   const payload={followUpContext:{messageId,threadId,to},subject:draft.draft.subject,body:draft.body.trim(),...(draft.cvId?{cvVersionId:draft.cvId}:{})};
+   const value=await post('google/mail/preview',payload);
+   if(!sameScope())return;
+   const recipient=value.recipients?.length===1?value.recipients[0]:null;
+   if(!recipient)throw Error(value.excluded?.[0]?.reason||'follow_up_preview_unavailable');
+   if(!sameAddress(value.sender,google.email)||!sameAddress(recipient.recipient,item.recipient)||recipient.replyThreadId!==item.threadId||recipient.subject!==payload.subject||(recipient.cvVersionId||'')!==draft.cvId||draft.cvId&&typeof recipient.attachmentName!=='string')throw Error('follow_up_preview_unavailable');
+   if(recipient.existingId)throw Error(recipient.status==='queued'?'follow_up_queue_exists':'follow_up_already_attempted');
+   updateFollowUp(item,{review:{payload,sender:value.sender,recipient}});
+  }catch(e){
+   const outcome=e.code||e.message;
+   if(['follow_up_already_attempted','follow_up_queue_exists'].includes(outcome))updateFollowUp(item,{outcome});
+   reportError('followUp',e);
+  }
+  finally{if(flight.current===operation)flight.current=null;if(sameScope())setBusy(null);}
+ }
+ async function sendFollowUp(item){
+  const state=currentFollowUps[item.id],review=state?.review;
+  if(flight.current?.scope===scope||onCooldown()||!canSend||!canFollowUp(item)||!review||state.outcome||review.payload.body!==state.body.trim())return;
+  const operation={scope};flight.current=operation;setBusy({scope,kind:'followUpSend'});setError(null);
+  let dispatchStarted=false;
+  try{
+   const receipt=await post('google/mail/queue',review.payload);
+   if(!sameScope())return;
+   const queued=receipt.items?.length===1?receipt.items[0]:null;
+   if(!queued)throw Object.assign(Error(receipt.excluded?.[0]?.reason||'follow_up_queue_unconfirmed'),{status:receipt.excluded?.length?409:503});
+   if(queued.reused)throw Object.assign(Error(queued.status==='queued'?'follow_up_queue_exists':'follow_up_already_attempted'),{status:409});
+   if(!CV_ID.test(queued.id||'')||queued.status!=='queued'||!sameAddress(queued.sender,review.sender)||!sameAddress(queued.recipient,review.recipient.recipient)||queued.subject!==review.payload.subject||(queued.cvVersionId||'')!==state.cvId||queued.replyThreadId!==item.threadId)throw Error('follow_up_queue_unconfirmed');
+   dispatchStarted=true;
+   const delivery=await post('google/mail/dispatch',{ids:[queued.id]});
+   if(!sameScope())return;
+   const outcome=delivery.items?.find(result=>result.id===queued.id);
+   if(outcome?.status==='sent'&&outcome.gmailMessageId)updateFollowUp(item,{review:null,outcome:'sent'});
+   else if(!outcome||['sending','delivery_unknown','sent'].includes(outcome.status))updateFollowUp(item,{review:null,outcome:'follow_up_delivery_unconfirmed'});
+   else updateFollowUp(item,{review:null,outcome:outcome.reason||outcome.status||'follow_up_delivery_unconfirmed'});
+  }catch(e){
+   if(!sameScope())return;
+   const uncertain=!Number.isInteger(e.status)||e.status>=500&&!e.actionNotStarted;
+   const code=uncertain?(dispatchStarted?'follow_up_delivery_unconfirmed':'follow_up_queue_unconfirmed'):(e.code||e.message||'follow_up_preview_unavailable');
+   updateFollowUp(item,{review:null,...(uncertain||dispatchStarted||['follow_up_already_attempted','follow_up_queue_exists'].includes(code)?{outcome:code}:{})});
+   reportError('followUp',{code,retryAt:e.retryAt,retryAfterSeconds:e.retryAfterSeconds});
+  }finally{if(flight.current===operation)flight.current=null;if(sameScope())setBusy(null);}
  }
  async function loadMore(){
   const previous=snapshotRef.current;if(previous?.scope!==scope||!previous.data.hasMore||previous.pages>=4||!Number.isInteger(previous.data.nextOffset)||flight.current?.scope===scope||onCooldown())return;
@@ -101,7 +215,7 @@ export function ClinicCorrespondence({person,ownerId,connection,secondaryConnect
  const archiveComplete=reader.archiveComplete===true,historyGap=reader.historyGapRequiresReview===true,historyRecovery=reader.historyRecoveryActive===true,historyCurrent=reader.historyCaughtUp===true&&!historyGap&&!historyRecovery&&!historyPendingCount;
  const fullReadingComplete=reader.fullReadingComplete===true&&archiveComplete&&historyCurrent&&!unreadableCount&&!threadPendingCount&&!failedThreadCount&&!Number(reader.pendingMessageCount||0);
  const needsAttention=items.filter(item=>priority(item)<=4).length;
- const matching=items.filter(item=>filter==='waiting'?item.status==='waiting'&&!item.contactStop:filter==='action'?priority(item)<=4:filter==='closed'?priority(item)===6:true)
+ const matching=items.filter(item=>matchesFilter(item,filter))
   .filter(item=>[item.clinicLabel,item.recipient,item.subject].filter(Boolean).join(' ').toLowerCase().includes(query.toLowerCase().trim()))
   .sort((a,b)=>priority(a)-priority(b)||dateNumber(b.updatedAt||b.lastReceivedAt||b.lastSentAt)-dateNumber(a.updatedAt||a.lastReceivedAt||a.lastSentAt));
  const nextStep=item=>{
@@ -110,7 +224,7 @@ export function ClinicCorrespondence({person,ownerId,connection,secondaryConnect
   if(replyActions[item.status])return named(replyActions[item.status]);
   if(item.status==='acknowledgement')return named('read_acknowledgement');
   if(item.status==='out_of_office')return named('check_return_date');
-  if(item.followUp?.eligible)return named('due');
+  if(canFollowUp(item))return named('due');
   return named(labels[item.followUp?.reason]?item.followUp.reason:'wait_for_reply');
  };
  const visiblePage=Math.min(page,Math.max(0,Math.ceil(matching.length/limit)-1)),visible=matching.slice(visiblePage*limit,(visiblePage+1)*limit);
@@ -121,7 +235,7 @@ export function ClinicCorrespondence({person,ownerId,connection,secondaryConnect
   <div className="clinic-correspondence-heading"><div><h3><Mail size={20}/>{t('مکاتبه با کلینیک‌ها؛ از اولین نامه تا پاسخ','Clinic conversations, from application to reply')}</h3><p className="section-help">{t('پیام‌های همین Gmail به‌تدریج بررسی می‌شوند؛ اینجا فقط مکاتبات مرتبط با کلینیک‌ها، پاسخ آن‌ها و قدم بعدی هر مرکز را می‌بینید. فهرست کامل صندوق شخصی در این بخش نمایش داده نمی‌شود.','Messages from this Gmail account are reviewed gradually. This section shows clinic-related conversations, replies and the next step for each clinic, rather than the full personal mailbox.')}</p></div><button type="button" className="secondary" disabled={Boolean(busyHere)||coolingDown||!cloud||!google.connected} onClick={synchronize}><RefreshCw size={15} className={busyHere==='sync'?'spin':''}/>{busyHere==='sync'?t('در حال خواندن بخشی از سابقه…','Reading the next part of the history…'):t('خواندن و ادامهٔ بررسی Gmail','Read and continue the Gmail review')}</button></div>
   <div className="clinic-correspondence-controls">
    <label>{t('صندوق مکاتبات','Mailbox')}<select value={mailbox} onChange={e=>setMailbox(e.target.value)} aria-label={t('صندوق مکاتبات کلینیک‌ها','Clinic correspondence mailbox')}><option value="primary">{googleAccountLabel(person,'primary',connection?.state.email)}</option><option value="secondary">{googleAccountLabel(person,'secondary',secondaryConnection?.state.email)}</option></select></label>
-   <label>{t('نمایش مکاتبات','Show conversations')}<select aria-label={t('نمایش مکاتبات','Show conversations')} value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}><option value="all">{t('همهٔ وضعیت‌ها','All statuses')}</option><option value="action">{t('نیازمند رسیدگی','Needs attention')}</option><option value="waiting">{t('منتظر پاسخ','Awaiting a reply')}</option><option value="closed">{t('پاسخ منفی و عدم پیگیری','Declined or do not contact')}</option></select></label>
+   <label>{t('نمایش مکاتبات','Show conversations')}<select aria-label={t('نمایش مکاتبات','Show conversations')} value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}><option value="all">{t('همهٔ وضعیت‌ها','All statuses')}</option><option value="action">{t('نیازمند رسیدگی','Needs attention')}</option><option value="waiting">{t('فقط بی‌پاسخ‌ها','Unanswered only')}</option><option value="due">{t('موعد پیگیری رسیده','Follow-up due')}</option><option value="reply">{t('پاسخ کلینیک','Clinic reply')}</option><option value="automatic">{t('رسید و پاسخ خودکار','Automatic acknowledgement or reply')}</option><option value="closed">{t('پاسخ منفی، بسته یا عدم پیگیری','Declined, closed or do not contact')}</option></select></label>
    <label>{t('تعداد نمایش','Show up to')}<select aria-label={t('تعداد نمایش','Show up to')} value={limit} onChange={e=>{setLimit(Number(e.target.value));setPage(0);}}>{[10,25,50].map(n=><option key={n} value={n}>{n.toLocaleString(interfaceLocale('fa-IR'))}</option>)}</select></label>
    <label className="clinic-correspondence-search">{t('پیداکردن مرکز','Find a clinic')}<span><Search size={16}/><input aria-label={t('پیداکردن مرکز','Find a clinic')} value={query} onChange={e=>{setQuery(e.target.value);setPage(0);}} placeholder={t('نام، ایمیل یا موضوع نامه','Name, email or subject')}/></span></label>
   </div>
@@ -159,10 +273,11 @@ export function ClinicCorrespondence({person,ownerId,connection,secondaryConnect
   {!current&&google.connected&&!busyHere&&!errorHere&&<p className="clinic-correspondence-empty">{t('برای دریافت وضعیت مکاتبات، بررسی را آغاز کنید.','Start the review to load your clinic conversations.')}</p>}
   {busyHere==='load'&&!current&&<p role="status">{t('در حال دریافت مکاتبات همین حساب…','Loading this account’s conversations…')}</p>}
   <div className="clinic-correspondence-list">{visible.map(item=><details key={scope+':'+item.id} className={'clinic-conversation clinic-conversation-'+item.status}>
-   <summary><div><strong dir="auto" data-no-translate><MixedText>{item.clinicLabel||item.recipient||item.subject}</MixedText></strong><small dir="auto" data-no-translate><MixedText>{item.subject||''}</MixedText></small></div><span className={'status '+(closed.has(item.status)?'red':item.followUp?.eligible?'':'amber')}>{named(item.status)}</span><span className="clinic-conversation-chevron" aria-hidden="true">⌄</span></summary>
+   <summary><div><strong dir="auto" data-no-translate><MixedText>{item.clinicLabel||item.recipient||item.subject}</MixedText></strong><small dir="auto" data-no-translate><MixedText>{item.subject||''}</MixedText></small></div><span className={'status '+(item.contactStop||closed.has(item.status)?'red':canFollowUp(item)?'':'amber')}>{named(item.contactStop||item.status)}</span><span className="clinic-conversation-chevron" aria-hidden="true">⌄</span></summary>
    <div className="clinic-conversation-content"><div className="clinic-conversation-dates"><span>{t('آخرین ارسال: ','Last sent: ')}{date(item.lastSentAt)}</span><span>{t('آخرین پاسخ: ','Last reply: ')}{item.lastReceivedAt?date(item.lastReceivedAt):t('پاسخی در محدودهٔ بررسی پیدا نشد','No reply found in the reviewed history')}</span></div>
     <div className="clinic-conversation-signals">{[['level1',t('سوپرویژن Level 1','Level 1 supervision')],['sponsorship',t('اسپانسرشیپ ویزای کار','Work visa sponsorship')],['pesci',t('مدارک و موقعیت PESCI','PESCI position and documents')]].map(([key,title])=>{const signal=item.signals?.[key]||{};return <div key={key} className={'clinic-conversation-signal signal-'+(signal.status||'unknown')}><strong>{title}</strong><span>{named(signal.status||'unknown')}</span>{signal.excerpt&&<small dir="auto" data-no-translate><MixedText>{signal.excerpt}</MixedText></small>}</div>;})}</div>
-    <div className="clinic-conversation-next"><strong>{t('قدم بعدی','Next step')}</strong><p>{nextStep(item)}</p>{item.followUp?.dueAt&&<small>{t('موعد پیشنهادی پیگیری: ','Suggested follow-up date: ')}{date(item.followUp.dueAt)}</small>}<div className="clinic-conversation-actions">{item.followUp?.eligible&&<button type="button" className="primary" disabled={Boolean(busyHere)||coolingDown||!google.connected} onClick={()=>prepare(item)}>{busyHere===item.id?t('در حال بررسی آخرین پاسخ…','Checking the latest reply…'):t('آماده‌کردن پیگیری برای بازبینی','Prepare a follow-up for review')}<ArrowLeft size={15}/></button>}{item.replyMessage&&item.status!=='waiting'&&!closed.has(item.status)&&!item.contactStop&&<button type="button" className="secondary" disabled={Boolean(busyHere)||!google.connected} onClick={()=>onReply?.({...item.replyMessage,mailbox})}>{t('نوشتن پاسخ در همین رشته','Write a reply in this thread')}<ArrowLeft size={15}/></button>}</div></div>
+    <div className="clinic-conversation-next"><strong>{t('قدم بعدی','Next step')}</strong><p>{nextStep(item)}</p>{item.status==='waiting'&&item.followUp?.dueAt&&<small>{t('موعد پیشنهادی پیگیری: ','Suggested follow-up date: ')}{date(item.followUp.dueAt)}</small>}<div className="clinic-conversation-actions">{canFollowUp(item)&&!currentFollowUps[item.id]?.draft&&<button type="button" className="primary" disabled={Boolean(busyHere)||coolingDown||!google.connected} onClick={()=>prepare(item)}>{busyHere===item.id?t('در حال بررسی آخرین پاسخ…','Checking the latest reply…'):t('آماده‌کردن پیگیری برای بازبینی','Prepare a follow-up for review')}<ArrowLeft size={15}/></button>}{item.replyMessage&&replyPriority.includes(item.status)&&!item.contactStop&&<button type="button" className="secondary" disabled={Boolean(busyHere)||!google.connected} onClick={()=>onReply?.({...item.replyMessage,mailbox})}>{t('نوشتن پاسخ در همین رشته','Write a reply in this thread')}<ArrowLeft size={15}/></button>}</div>
+    {currentFollowUps[item.id]?.draft&&<ClinicFollowUpForm state={currentFollowUps[item.id]} versions={versions} english={english} editable={canFollowUp(item)&&!coolingDown} busy={busyHere} canSend={canSend} onChange={change=>updateFollowUp(item,change)} onPrepare={()=>prepare(item)} onReview={()=>previewFollowUp(item)} onSend={()=>sendFollowUp(item)} onSettings={onSettings}/>}</div>
     {item.timelineLimited&&<p className="section-help">{t('برای جمع‌وجور ماندن این نما، تنها ۴۰ پیام آخر این رشته نمایش داده می‌شود.','To keep this view compact, only the last 40 messages in this conversation are shown.')}</p>}
     <ol className="clinic-conversation-timeline" aria-label={t('سابقهٔ نامه و پاسخ','Application and reply history')}>{(item.timeline||[]).map(message=><li key={message.id} className={'clinic-timeline-'+message.direction}><div><span>{message.direction==='sent'?t('ارسال‌شده','Sent'):t('دریافت‌شده','Received')}</span><time>{date(message.date)}</time></div><small dir="auto" data-no-translate><MixedText>{message.direction==='sent'?message.to:message.from}</MixedText></small><p dir="auto" data-no-translate><MixedText>{message.excerpt||message.snippet||''}</MixedText></p></li>)}</ol>
    </div>

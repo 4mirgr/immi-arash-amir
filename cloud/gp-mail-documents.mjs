@@ -29,10 +29,11 @@ async function pdfArtifact(text,name,document){
  const bytes=result.bytes,hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(n=>n.toString(16).padStart(2,'0')).join('');
  return {name,mimeType:'application/pdf',bytes,hash,size:bytes.length};
 }
+export function buildGpApplicationCV(cvText){return pdfArtifact(cvText,'Dr Arash Entezar – CV.pdf','cv');}
 export async function buildGpApplicationAttachments({cvText,practiceName,coverLetter}={}){
  const name=practice(practiceName).replace(/[\\/:*?"<>|]/g,' ').replace(/\s+/g,' ').trim();
  if(!name)throw new GpMailDocumentError(400,'gp_application_practice_required');
- const files=await Promise.all([pdfArtifact(cvText,'Dr Arash Entezar – CV.pdf','cv'),pdfArtifact(coverLetter,`Dr Arash Entezar – Cover Letter – ${name}.pdf`,'cover_letter')]);
+ const files=await Promise.all([buildGpApplicationCV(cvText),pdfArtifact(coverLetter,`Dr Arash Entezar – Cover Letter – ${name}.pdf`,'cover_letter')]);
  if(files.reduce((n,file)=>n+file.size,0)>1000000)throw new GpMailDocumentError(413,'gp_application_documents_too_large');
  return files;
 }
