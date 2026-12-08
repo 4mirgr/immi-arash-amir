@@ -1,6 +1,8 @@
 # Start here: project handoff
 
-Updated 2026-12-02 UTC. This recovery guide records project rules, architecture, public research and release evidence. Retrieve private state through each owner's authorized storage.
+Updated 2026-12-08 UTC. This recovery guide records project rules, architecture, public research and release evidence. Retrieve private state through each owner's authorized storage.
+
+The [December 8 job-discovery audit](AUDIT-2026-12-08.fa.md) records the live Gmail and LinkedIn scope check, the missing location data in newsletter anchors, and the changes to private lead ingestion, filterable LinkedIn leads and employer research.
 
 AUS accepts PostgREST’s empty HTTP 201 response for successful `return=minimal` writes. Saving a correspondence preference, draft or default selection is acknowledged without reading an absent JSON body. The correspondence preference does not grant transport approval. The Google verification panel distinguishes the recorded Gmail send scope from a provider-acknowledged message receipt.
 

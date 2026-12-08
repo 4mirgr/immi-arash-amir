@@ -1,4 +1,5 @@
 import {getGoogleAccess} from './google-oauth.mjs';
+import {mailJobLocationAfterAnchor} from './mail-job-location.mjs';
 
 const MAX_BODY=32768, MAX_RESPONSE=1500000, MAX_PENDING=2000;
 const SUPERVISION_SUPPORT='(?:(?:level|tier)\\s*(?:1|one)\\s+)?supervision',SPONSORSHIP_SUPPORT='(?:visa\\s+)?sponsorship',AVAILABILITY_SUPPORT='(?:'+SUPERVISION_SUPPORT+'|'+SPONSORSHIP_SUPPORT+')';
@@ -34,11 +35,38 @@ function htmlParts(payload,depth=0,coverage=null){
 function decodeHtmlEntities(text){return text.replace(/&(?:nbsp|amp|lt|gt|quot|apos|#39);/gi,m=>({'&nbsp;':' ','&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&apos;':"'",'&#39;':"'"}[m.toLowerCase()])).replace(/&#(x[0-9a-f]{1,6}|[0-9]{1,7});/gi,(m,n)=>{const code=n[0].toLowerCase()==='x'?parseInt(n.slice(1),16):Number(n);return code>0&&code<=0x10ffff&&!(code>=0xd800&&code<=0xdfff)?String.fromCodePoint(code):' ';});}
 function mailLinks(){
  const links=[],seen=new Map();let truncated=false;
- return {add(raw,label='',quoted=false){if(typeof raw!=='string'||raw.length>2000)return;let url;try{url=new URL(decodeHtmlEntities(raw).trim());}catch{return;}if(!['https:','http:'].includes(url.protocol)||url.username||url.password)return;const key=url.href;if(seen.has(key)){if(!quoted)links[seen.get(key)].quoted=false;return;}if(links.length>=80){truncated=true;return;}seen.set(key,links.length);links.push({url:key,label:decodeHtmlEntities(clean(label)).replace(/\s+/g,' ').trim().slice(0,240),quoted});},get links(){return links;},get truncated(){return truncated;}};
+ return {add(raw,label='',quoted=false,following=''){
+  if(typeof raw!=='string'||raw.length>2000)return;
+  let url;try{url=new URL(decodeHtmlEntities(raw).trim());}catch{return;}
+  if(!['https:','http:'].includes(url.protocol)||url.username||url.password)return;
+  const key=url.href,title=decodeHtmlEntities(clean(label)).replace(/\s+/g,' ').trim().slice(0,240);
+  const jobLocation=quoted||!following?null:mailJobLocationAfterAnchor(key,title,decodeHtmlEntities(following));
+  const entry={url:key,label:title,quoted,...(jobLocation?{jobLocation}:{})};
+  if(seen.has(key)){
+   const index=seen.get(key),previous=links[index];
+   if(quoted)return;
+   if(previous.quoted)links[index]=entry;
+   else if(/^(?:(?:view|see|open) (?:this )?(?:job|position)|apply now)?$/i.test(previous.label)&&/\b(?:general practitioner|GP|rural generalist)\b/i.test(title))links[index]={...entry,previousLabel:previous.label};
+   else if(jobLocation&&previous.label===title&&!previous.jobLocation)previous.jobLocation=jobLocation;
+   return;
+  }
+  if(links.length>=80){truncated=true;return;}
+  seen.set(key,links.length);links.push(entry);
+ },get links(){return links;},get truncated(){return truncated;}};
 }
 function inertHtmlText(value,linkCollector=null,coverage=null){
- const html=trimBytes(value),lower=html.toLowerCase();let text='',cursor=0,anchor=null,quoted=false;
- const finishAnchor=()=>{if(anchor&&linkCollector)linkCollector.add(anchor.href,text.slice(anchor.start),anchor.quoted);anchor=null;};
+ const html=trimBytes(value),lower=html.toLowerCase();let text='',cursor=0,anchor=null,finished=null,quoted=false;
+ const finishAnchor=()=>{
+  if(anchor&&linkCollector)finished={...anchor,end:text.length};
+  anchor=null;
+ };
+ // The next anchor ends the previous label's adjacent text. Never look
+ // through quoted correspondence or another job card to infer its city.
+ const flushAnchor=()=>{
+  if(!finished)return;
+  linkCollector.add(finished.href,text.slice(finished.start,finished.end),finished.quoted,text.slice(finished.end,finished.end+320));
+  finished=null;
+ };
  // A single forward scan avoids repeated regex searches on malformed mail
  // containing thousands of unclosed tags. Attributes never become body text.
  while(cursor<html.length){
@@ -51,12 +79,21 @@ function inertHtmlText(value,linkCollector=null,coverage=null){
    let stop=lower.indexOf('</'+name,end+1);while(stop>=0&&!/[\s/>]/.test(lower[stop+name.length+2]||''))stop=lower.indexOf('</'+name,stop+name.length+2);if(stop<0)break;
    const stopEnd=html.indexOf('>',stop+name.length+2);if(stopEnd<0)break;cursor=stopEnd+1;continue;
   }
-  if(!quoted&&!closing&&(name==='blockquote'||name==='div'&&/\bclass\s*=\s*["'][^"']*\bgmail_quote\b/.test(tag))){finishAnchor();text+='\nOn earlier correspondence wrote:\n';quoted=true;}
-  if(name==='a'){finishAnchor();if(!closing){const href=rawTag.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);if(href)anchor={href:href[1]??href[2]??href[3],start:text.length,quoted};}}
+  if(!quoted&&!closing&&(name==='blockquote'||name==='div'&&/\bclass\s*=\s*["'][^"']*\bgmail_quote\b/.test(tag))){
+   finishAnchor();flushAnchor();text+='\nOn earlier correspondence wrote:\n';quoted=true;
+  }
+  if(name==='a'){
+   finishAnchor();
+   if(!closing){
+    flushAnchor();
+    const href=rawTag.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+    if(href)anchor={href:href[1]??href[2]??href[3],start:text.length,quoted};
+   }
+  }
   if(name==='br'||name==='hr'||closing&&['p','div','li','tr'].includes(name))text+='\n';
   cursor=end+1;
  }
- finishAnchor();const decoded=decodeHtmlEntities(text);if(coverage&&new TextEncoder().encode(decoded).length>MAX_BODY)coverage.mimeLimited=true;return trimBytes(decoded).trim();
+ finishAnchor();flushAnchor();const decoded=decodeHtmlEntities(text);if(coverage&&new TextEncoder().encode(decoded).length>MAX_BODY)coverage.mimeLimited=true;return trimBytes(decoded).trim();
 }
 export function extractEmails(text){
  const emails=new Set();

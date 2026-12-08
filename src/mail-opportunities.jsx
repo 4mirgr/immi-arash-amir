@@ -9,6 +9,7 @@ import {MixedText} from './mixed-text';
 import {FloatingSendDock} from './send-action-dock';
 import {ManualOutreachButton} from './manual-outreach';
 import {publicContactEmails} from './manual-outreach-contacts.mjs';
+import {MAIL_OPPORTUNITY_SOURCES,readCheckpoint,writeCheckpoint} from './workspace-checkpoint.mjs';
 import './mail-opportunities.css';
 
 const ID=/^mop_[a-f0-9]{32}$/;
@@ -28,6 +29,7 @@ const unique=values=>[...new Set(values)];
 const reportCode=value=>typeof value==='string'&&/^[a-z][a-z0-9_]{2,79}$/.test(value)?value:null;
 const preparationCode=error=>['TimeoutError','AbortError'].includes(error?.name)?'gp_preparation_timeout':reportCode(error?.code)||'mail_opportunity_preview_unavailable';
 const inBucket=(item,bucket)=>LIST_BUCKETS.includes(item?.bucket)&&(bucket==='research'||item.bucket===bucket);
+const inSource=(item,source)=>source==='all'||(item?.sourceKind==='linkedin_alert')===(source==='linkedin');
 const prepareRequest=(path,body)=>gpPreparationRequest(signal=>api(path,{method:'POST',body:JSON.stringify(body),signal}));
 function reviewedMailInput(review){
  return {cvVersionId:review.cvVersionId,recipient:review.recipient,reviewHash:review.reviewHash,confirmSend:true,...(review.generalTemplate?{generalTemplate:review.generalTemplate}:{}),...(MAIL_EDIT.test(review.editedDraftId||'')?{editedDraftId:review.editedDraftId}:{})};
@@ -333,7 +335,7 @@ function GeneralEnquiryScheduleStatus({state,en,onRefresh,onCancel,busy,showHead
 const fitReasons={medical_gp_role:['متن پیام به یک موقعیت GP مربوط است.','The message concerns a GP position.'],australian_context:['موقعیت به استرالیا مربوط است.','The position relates to Australia.'],level1_wording:['متن به نظارت Level 1 اشاره دارد؛ ظرفیت واقعی باید تأیید شود.','The wording mentions Level 1 supervision; actual capacity needs confirmation.'],visa_sponsorship_wording:['متن به حمایت ویزا اشاره دارد؛ شرایط کارفرما باید تأیید شود.','The wording mentions visa support; the employer’s conditions need confirmation.']};
 
 /** Email-derived opportunities stay private. Drafting and preview never send. */
-export function MailOpportunities({person,ownerId,connection,secondaryConnection,focus={id:null,mailbox:'primary'},onSettings,onUnreadCount,notify,cloud=true}){
+export function MailOpportunities({person,ownerId,connection,secondaryConnection,focus={id:null,mailbox:'primary'},startWithLinkedInLeads=false,onSettings,onUnreadCount,notify,cloud=true}){
  const language=useInterfaceLanguage(),en=language==='en',t=(fa,english)=>en?english:fa;
  const ownerKey=JSON.stringify([ownerId||'',person]);
  const [selection,setSelection]=useState({owner:ownerKey,mailbox:focus.mailbox==='secondary'?'secondary':'primary'});
@@ -353,8 +355,10 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
  const [batchReview,setBatchReview]=useState(null),batchDialog=useRef(null);
  const [busy,setBusy]=useState(null),[error,setError]=useState(null),[focusError,setFocusError]=useState(null),[filter,setFilter]=useState('all'),[pageState,setPageState]=useState({scope:null,offset:0}),[sortChoice,setSortChoice]=useState({scope:null,value:'ready'});
  const [listChoice,setListChoice]=useState({scope:null,bucket:'ready'});
- const bucket=listChoice.scope===scope?listChoice.bucket:'ready',general=bucket==='general',researchList=bucket==='research';
- const listKey=scope+':'+bucket,bucketEpoch=useRef({key:listKey,value:0});
+ const [sourceChoice,setSourceChoice]=useState(()=>({owner:ownerKey,value:startWithLinkedInLeads?'linkedin':readCheckpoint(ownerId,person,'mailOpportunities')?.source||'all'}));
+ const source=sourceChoice.owner===ownerKey?sourceChoice.value:readCheckpoint(ownerId,person,'mailOpportunities')?.source||'all';
+ const bucket=listChoice.scope===scope?listChoice.bucket:startWithLinkedInLeads?'research':'ready',general=bucket==='general',researchList=bucket==='research';
+ const listKey=scope+':'+bucket+':'+source,bucketEpoch=useRef({key:listKey,value:0});
  if(bucketEpoch.current.key!==listKey)bucketEpoch.current={key:listKey,value:bucketEpoch.current.value+1};
  const listRevision=bucketEpoch.current.value,matchingBucket=()=>bucketEpoch.current.value===listRevision;
  const openRef=useRef(open);openRef.current=open;
@@ -365,7 +369,7 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
  const isDirty=id=>{const row=dirtyRef.current.scope===currentScope.current?dirtyRef.current.items[id]:null;return Boolean(row&&row.cvVersionId===cardCV(id)&&row.dirty);};
  const anyDirty=()=>dirtyRef.current.scope===currentScope.current&&Object.entries(dirtyRef.current.items).some(([id,row])=>row.dirty&&row.cvVersionId===cardCV(id));
  const hasDirty=anyDirty();
- const ownedSnapshot=snapshot?.scope===scope?snapshot:null,cache=ownedSnapshot?.bucket===bucket?ownedSnapshot:null,items=cache?.items||[],focusedItem=inBucket(ownedSnapshot?.focusedItem,bucket)?ownedSnapshot.focusedItem:null;
+ const ownedSnapshot=snapshot?.scope===scope?snapshot:null,cache=ownedSnapshot?.bucket===bucket&&ownedSnapshot.source===source?ownedSnapshot:null,items=cache?.items||[],focusedItem=inBucket(ownedSnapshot?.focusedItem,bucket)&&inSource(ownedSnapshot?.focusedItem,source)?ownedSnapshot.focusedItem:null;
  const visiblePreviews=previews.scope===scope?previews.items:{},visibleResults=results.scope===scope?results.items:{};
  const visibleSchedules=scheduleChoice.scope===scope?scheduleChoice.items:{};
  const history=scheduleHistory?.scope===scope?scheduleHistory:null;
@@ -376,7 +380,7 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
  const busyHere=busy?.scope===scope?busy:null,errorHere=error?.scope===scope?error:null;
  const quotaError=errorHere?.code==='storage_daily_read_limit'?errorHere:retry.current.until>Date.now()&&retry.current.error?.code==='storage_daily_read_limit'?retry.current.error:null;
  const offset=pageState.scope===scope?pageState.offset:0,sort=sortChoice.scope===scope?sortChoice.value:'relevant';
- const endpoint=`google/mail-opportunities?profile=${encodeURIComponent(person)}&mailbox=${mailbox}&bucket=${bucket}&limit=25&offset=${offset}&sort=${sort}`,endpointRef=useRef(endpoint);endpointRef.current=endpoint;
+ const endpoint=`google/mail-opportunities?profile=${encodeURIComponent(person)}&mailbox=${mailbox}&bucket=${bucket}&limit=25&offset=${offset}&sort=${sort}${source==='all'?'':'&source='+source}`,endpointRef=useRef(endpoint);endpointRef.current=endpoint;
  const path=id=>`google/mail-opportunities/${encodeURIComponent(id)}?profile=${encodeURIComponent(person)}&mailbox=${mailbox}`;
  const actionPath=(id,action)=>`google/mail-opportunities/${encodeURIComponent(id)}/${action}?profile=${encodeURIComponent(person)}&mailbox=${mailbox}`;
  const alive=requested=>mounted.current&&currentScope.current===requested;
@@ -455,23 +459,25 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
   try{
    const value=await api(endpoint);if(!current())return;
    if(value.bucket&&value.bucket!==bucket)throw Error('mail_opportunity_bucket_changed');
-   const entries=rows(value.items).filter(item=>ID.test(item?.id||'')&&inBucket(item,bucket));
+   if(source!=='all'&&value.source!==source)throw Error('mail_opportunity_source_filter_changed');
+   const entries=rows(value.items).filter(item=>ID.test(item?.id||'')&&inBucket(item,bucket)&&inSource(item,source));
    const activeId=openRef.current?.scope===scope?openRef.current.id:null;
    let active=entries.find(item=>item.id===activeId)||null;
    if(activeId&&!active){
     // An open item may be on a different results page or have left this list.
     // Verify its category before keeping it visible or reusing its send review.
-    try{const item=await api(path(activeId));if(item.id===activeId&&inBucket(item,bucket))active=item;}
+    try{const item=await api(path(activeId));if(item.id===activeId&&inBucket(item,bucket)&&inSource(item,source))active=item;}
     catch(e){if(current()&&apiRetryAt(e))requestError(scope,'load',e,'mail_opportunities_unavailable');}
    }
    if(!current())return;
-   setSnapshot(previous=>{const prior=previous?.scope===scope?previous:null,openNow=openRef.current?.scope===scope?openRef.current.id:null;return {scope,bucket,offset,items:entries,more:Boolean(value.more),nextOffset:value.nextOffset,unreadCount:Number(value.unreadCount)||0,generalCount:Number.isFinite(value.generalCount)?value.generalCount:general&&Number.isFinite(value.total)?value.total:prior?.generalCount,allCount:Number.isFinite(value.allCount)?value.allCount:researchList&&Number.isFinite(value.total)?value.total:prior?.allCount,focusedItem:openNow===activeId?active:prior?.focusedItem?.id===openNow?prior.focusedItem:null};});
+   setSnapshot(previous=>{const prior=previous?.scope===scope?previous:null,openNow=openRef.current?.scope===scope?openRef.current.id:null;return {scope,bucket,source,offset,items:entries,more:Boolean(value.more),nextOffset:value.nextOffset,totalMatching:value.totalMatching,unreadCount:Number(value.unreadCount)||0,generalCount:Number.isFinite(value.generalCount)?value.generalCount:general&&Number.isFinite(value.total)?value.total:prior?.generalCount,allCount:Number.isFinite(value.allCount)?value.allCount:researchList&&Number.isFinite(value.total)?value.total:prior?.allCount,focusedItem:openNow===activeId?active:prior?.focusedItem?.id===openNow?prior.focusedItem:null};});
    if(activeId&&!active){setSelected(previous=>previous.scope===scope?{scope,ids:previous.ids.filter(id=>id!==activeId)}:previous);setOpen(previous=>previous?.scope===scope&&previous.id===activeId?null:previous);}
    setError(previous=>previous?.scope===scope&&previous.kind==='load'?null:previous);
   }catch(e){if(alive(scope)&&endpointRef.current===endpoint)requestError(scope,'load',e,'mail_opportunities_unavailable');}
   finally{if(readFlight.current===operation)readFlight.current=null;}
- },[cloud,person,scope,endpoint,mailbox,offset,bucket]);
+ },[cloud,person,scope,endpoint,mailbox,offset,bucket,source]);
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+ useEffect(()=>{if(cloud&&person==='arash')writeCheckpoint(ownerId,person,'mailOpportunities',{source});},[cloud,ownerId,person,source]);
  useEffect(()=>{
   actionLock.current=null;setOpen(null);setFilter('all');setFocusError(null);setBusy(null);setError(null);setBatchReview(null);
   if(!cloud||person!=='arash')return;
@@ -498,12 +504,13 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
   api(path(requested)).then(async value=>{
    if(!current())return;if(value.id!==requested)throw Error('mail_opportunity_unavailable');
    if(!LIST_BUCKETS.includes(value.bucket)){setOpen(null);setSelected({scope,ids:[]});setBatchReview(null);setFocusError({scope,id:requested});return;}
-   if(value.bucket!==bucket){setListChoice({scope,bucket:value.bucket});setSelected({scope,ids:[]});setFilter('all');setPageState({scope,offset:0});setBatchReview(null);}
+   if(!inSource(value,source))setSourceChoice({owner:ownerKey,value:'all'});
+   if(value.bucket!==bucket||!inSource(value,source)){setListChoice({scope,bucket:value.bucket});setSelected({scope,ids:[]});setFilter('all');setPageState({scope,offset:0});setBatchReview(null);}
    setSnapshot(previous=>({...(previous?.scope===scope?previous:{scope,items:[]}),focusedItem:value}));setOpen({scope,id:requested});setFocusError(null);
    setTimeout(()=>{if(current())document.getElementById('mail-opportunity-'+requested)?.scrollIntoView({behavior:'smooth',block:'center'});},100);
    if(value.bucket!=='research'&&!priorContactCode(value.priorContact))await markRead(value,current);
   }).catch(e=>{if(current()){setFocusError({scope,id:requested});if(e.code==='storage_daily_read_limit')requestError(scope,'load',e,'mail_opportunity_unavailable');}});
- },[focus?.id,focus?.mailbox,scope,mailbox,hasDirty,bucket]);
+ },[focus?.id,focus?.mailbox,scope,mailbox,hasDirty,bucket,source]);
 
  async function previewOne(id,requested=scope,overrideRecipients,savedProposal){
   const selectedCV=cardCV(id),selection=templateInput(id);
@@ -651,6 +658,11 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
   focusNavigation.current++;setListChoice({scope,bucket:value});changePage(0);setFilter('all');setOpen(item?{scope,id:item.id}:null);setBatchReview(null);setFocusError(null);setError(null);
   setSnapshot(previous=>previous?.scope===scope?{...previous,focusedItem:item}:previous);
  }
+ function changeSource(value){
+  if(!MAIL_OPPORTUNITY_SOURCES.includes(value)||value===source||anyDirty()||actionLock.current)return;
+  focusNavigation.current++;setSourceChoice({owner:ownerKey,value});changePage(0);setFilter('all');setOpen(null);setBatchReview(null);setFocusError(null);setError(null);
+  setSnapshot(previous=>previous?.scope===scope?{...previous,focusedItem:null}:previous);
+ }
  function changeSort(value){if(!['relevant','ready','newest'].includes(value)||value===sort||anyDirty()||actionLock.current)return;setSortChoice({scope,value});changePage(0);}
  function changeCV(id){if(!ownVersions.some(version=>version.id===id))return;const next={scope,id,fallback:false};cvRef.current=next;setCvChoice(next);setPreviews(previous=>({scope,items:Object.fromEntries(Object.entries(previous.scope===scope?previous.items:{}).filter(([key])=>cardCvRef.current.scope===scope&&cardCvRef.current.items[key]))}));setError(null);}
  function changeCardCV(id,cvVersionId){if(!ownVersions.some(version=>version.id===cvVersionId))return;const next={scope,items:{...(cardCvRef.current.scope===scope?cardCvRef.current.items:{}),[id]:cvVersionId}};cardCvRef.current=next;setCardCvChoice(next);setPreviews(previous=>({scope,items:Object.fromEntries(Object.entries(previous.scope===scope?previous.items:{}).filter(([key])=>key!==id))}));setCaseDirty(id,cvVersionId,false);setError(null);}
@@ -716,7 +728,14 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
    {history?.ids?.length===0&&!history.loading&&<p className="section-help">{t('در این صندوق هنوز ایمیل زمان‌داری ثبت نشده است.','There are no scheduled emails for this mailbox yet.')}</p>}
    {history?.ids?.map(id=><GeneralEnquiryScheduleStatus key={id} state={visibleSchedules[id]} en={en} busy={Boolean(busyHere)||history.loading} onCancel={approvalId=>cancelSchedule(id,approvalId)} showHeader={false}/>)}
   </details>}
-  <div className="mail-opportunities-controls"><label>{t('صندوق منبع و فرستنده','Source and sender mailbox')}<select aria-label={t('صندوق فرصت‌های ایمیلی','Email opportunity mailbox')} value={mailbox} disabled={Boolean(busyHere)||hasDirty} onChange={event=>setMailbox(event.target.value)}><option value="primary">{googleAccountLabel(person,'primary',connection?.state.email)}</option><option value="secondary">{googleAccountLabel(person,'secondary',secondaryConnection?.state.email)}</option></select></label>{!researchList&&<label>{t('رزومهٔ پیش‌فرض این صفحه','Default CV for this page')}<select aria-label={t('رزومهٔ فرصت‌های ایمیلی','Email opportunity CV')} value={cvId} disabled={Boolean(busyHere)||hasDirty} onChange={event=>changeCV(event.target.value)}><option value="" disabled={ownVersions.length>0}>{t('رزومه را انتخاب کنید','Select a CV')}</option>{ownVersions.map(version=><option key={version.id} value={version.id}>{cvLabel(version)}{(version.isDefault||version.is_default)?t(' · پیش‌فرض',' · Default'):''}</option>)}</select></label>}<label>{t('ترتیب نمایش','Sort opportunities')}<select aria-label={t('ترتیب فرصت‌های ایمیلی','Email opportunity order')} value={sort} disabled={Boolean(busyHere)||hasDirty} onChange={event=>changeSort(event.target.value)}><option value="relevant">{t('فرصت‌های مرتبط‌تر، از تازه به قدیمی','Most relevant first, newest within each group')}</option><option value="ready">{t('ابتدا موارد آمادهٔ ارسال','Ready to send first')}</option><option value="newest">{t('جدیدترین پیام‌ها','Newest messages first')}</option></select></label><label>{t('نمایش','Show')}<select value={filter} disabled={Boolean(busyHere)||hasDirty} onChange={event=>{setFilter(event.target.value);setSelected({scope,ids:[]});}}><option value="all">{t('همهٔ موارد','All items')}</option><option value="new">{t('تازه و خوانده‌نشده','New and unread')}</option><option value="high">{t('اولویت بررسی بیشتر','Higher review priority')}</option></select></label></div>
+  <div className="mail-opportunities-controls"><label>{t('صندوق منبع و فرستنده','Source and sender mailbox')}<select aria-label={t('صندوق فرصت‌های ایمیلی','Email opportunity mailbox')} value={mailbox} disabled={Boolean(busyHere)||hasDirty} onChange={event=>setMailbox(event.target.value)}><option value="primary">{googleAccountLabel(person,'primary',connection?.state.email)}</option><option value="secondary">{googleAccountLabel(person,'secondary',secondaryConnection?.state.email)}</option></select></label>
+   <label>{t('منشأ سرنخ','Lead source')}
+    <select aria-label={t('منبع فرصت‌های ایمیلی','Email opportunity source')} value={source} disabled={Boolean(busyHere)||hasDirty} onChange={event=>changeSource(event.target.value)}>
+     <option value="all">{t('همهٔ منابع','All sources')}</option>
+     <option value="linkedin">{t('اعلان‌های LinkedIn','LinkedIn alerts')}</option>
+     <option value="gmail">{t('سایر پیام‌های کاری Gmail','Other Gmail job messages')}</option>
+    </select>
+   </label>{!researchList&&<label>{t('رزومهٔ پیش‌فرض این صفحه','Default CV for this page')}<select aria-label={t('رزومهٔ فرصت‌های ایمیلی','Email opportunity CV')} value={cvId} disabled={Boolean(busyHere)||hasDirty} onChange={event=>changeCV(event.target.value)}><option value="" disabled={ownVersions.length>0}>{t('رزومه را انتخاب کنید','Select a CV')}</option>{ownVersions.map(version=><option key={version.id} value={version.id}>{cvLabel(version)}{(version.isDefault||version.is_default)?t(' · پیش‌فرض',' · Default'):''}</option>)}</select></label>}<label>{t('ترتیب نمایش','Sort opportunities')}<select aria-label={t('ترتیب فرصت‌های ایمیلی','Email opportunity order')} value={sort} disabled={Boolean(busyHere)||hasDirty} onChange={event=>changeSort(event.target.value)}><option value="relevant">{t('فرصت‌های مرتبط‌تر، از تازه به قدیمی','Most relevant first, newest within each group')}</option><option value="ready">{t('ابتدا موارد آمادهٔ ارسال','Ready to send first')}</option><option value="newest">{t('جدیدترین پیام‌ها','Newest messages first')}</option></select></label><label>{t('نمایش','Show')}<select value={filter} disabled={Boolean(busyHere)||hasDirty} onChange={event=>{setFilter(event.target.value);setSelected({scope,ids:[]});}}><option value="all">{t('همهٔ موارد','All items')}</option><option value="new">{t('تازه و خوانده‌نشده','New and unread')}</option><option value="high">{t('اولویت بررسی بیشتر','Higher review priority')}</option></select></label></div>
   {!researchList&&cvChoice.scope===scope&&cvChoice.fallback&&<p className="section-help mail-opportunity-cv-fallback">{t('چون رزومهٔ پیش‌فرضی ثبت نشده، جدیدترین نسخهٔ همین حساب برای این صفحه انتخاب شد. رزومهٔ هر آگهی را می‌توانید کنار همان نامه عوض کنید.','No saved default CV is set, so this account’s latest version was selected for this page. You can change the CV beside each opportunity’s letter.')}</p>}
   {focusError?.scope===scope&&<div className="notice" role="alert">{t('این فرصت در حساب و صندوق انتخاب‌شده در دسترس نیست. وارد حساب مالک لینک شوید.','This opportunity is unavailable in the selected account and mailbox. Sign in to the account that owns this link.')}</div>}
   {quotaError&&<div className="notice" role="status"><p>{storageDailyReadLimitNotice(quotaError,en)}</p></div>}
@@ -727,6 +746,7 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
    <span>{selectionIds.length.toLocaleString(interfaceLocale('fa-IR'))}{t(' آگهی انتخاب شده',' opportunities selected')}</span>
    {manualTargets.length>0&&<ManualOutreachButton targets={manualTargets} mailbox={mailbox}/>}
   </div>}
+  {source!=='all'&&Number.isFinite(cache?.totalMatching)&&<p className="section-help" role="status"><bdi>{number(cache.totalMatching)}</bdi> {t('مورد از این منبع در فهرست فعلی','from this source in the current list')}</p>}
   {!cache&&!errorHere&&<p role="status">{t('در حال دریافت فرصت‌های همین حساب…','Loading this account’s opportunities…')}</p>}
   {cache&&!shown.length&&<p className="section-help">{researchList?t('فعلاً سرنخی با این فیلتر وجود ندارد.','There are no leads matching this filter yet.'):general?t('فعلاً استعلام عمومی با این فیلتر وجود ندارد.','There are no general enquiries matching this filter yet.'):t('فعلاً نامهٔ آماده‌ای با این فیلتر وجود ندارد.','There are no ready letters matching this filter yet.')}</p>}
   <div className="mail-opportunities-list">{shown.map(item=>{

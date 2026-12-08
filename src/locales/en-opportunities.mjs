@@ -964,9 +964,14 @@ export const EN_OPPORTUNITIES = Object.freeze({
   "محدودهٔ LinkedIn Jobs:": "LinkedIn Jobs location:",
   "جست‌وجوی گسترده در LinkedIn Jobs": "Broad search on LinkedIn Jobs",
   "LinkedIn Jobs با واژه‌های انتخابی": "LinkedIn Jobs with selected terms",
-  "این پیوند در خود LinkedIn باز می‌شود و ممکن است ورود بخواهد. بازکردن جست‌وجو به معنی اتصال حساب، خواندن همهٔ نتایج یا واردشدن آگهی‌ها به بانک سایت نیست.": "This link opens LinkedIn itself and may require sign-in. Opening a search does not connect an account, read every result or import advertisements into this site.",
+  "دریافت آگهی‌های LinkedIn در Gmail": "Receive LinkedIn job alerts in Gmail",
+  "در صفحهٔ جست‌وجوی LinkedIn، هشدار شغلی را روشن کنید و در تنظیمات آن، دریافت روزانه از طریق ایمیل را انتخاب کنید. ایمیل هشدار باید به یکی از صندوق‌های Gmail خودتان که به این پنل وصل کرده‌اید برسد.": "Turn on a job alert for the search on LinkedIn and choose daily email delivery in its settings. Send alerts to one of your Gmail accounts linked to this workspace.",
+  "پنل اعلان را از Gmail می‌گیرد و برای بررسی سراغ منابع عمومی کارفرما می‌رود. اتصال LinkedIn برای ورود و انتشار پست، مجوز خواندن جست‌وجوی آگهی‌ها یا پیام‌های خصوصی را نمی‌دهد.": "The workspace takes alerts from Gmail and checks employers’ public sources. LinkedIn sign-in and posting access does not grant access to job search results or private messages.",
+  "راهنمای هشدار شغلی LinkedIn": "LinkedIn job alert instructions",
+  "دیدن سرنخ‌های LinkedIn در پنل": "View LinkedIn leads in the workspace",
   "عبارت گستردهٔ LinkedIn Jobs": "Broad LinkedIn Jobs query",
   "عبارت LinkedIn Jobs با واژه‌های انتخابی": "LinkedIn Jobs query with selected terms",
   "جست‌وجوی آگهی‌های عمومی LinkedIn در وب": "Search public LinkedIn job pages on the web",
+  "جست‌وجوی دقیق آگهی‌های LinkedIn در وب": "Search LinkedIn job pages with selected terms",
   "جست‌وجوی پست‌های عمومی LinkedIn در وب": "Search public LinkedIn posts on the web"
 });

@@ -169,7 +169,7 @@
   },
   {
     "id": "reviewed-ausdocs-img-network",
-    "name": "Ausdocs Group — IMG and registrar careers",
+    "name": "Ausdocs Group — GP career enquiries",
     "country": "AU",
     "state": "QLD",
     "profileScope": "both",
@@ -183,15 +183,15 @@
     "organizationName": "Ausdocs Group",
     "organizationDomain": "ausdocsgroup.com.au",
     "location": "Queensland network",
-    "title": "Ausdocs Group — IMG and registrar careers",
+    "title": "Ausdocs Group — GP career enquiries",
     "opportunityType": "job",
     "kind": "employment_register",
     "adapter": "gp_reviewed_html",
     "executable": true,
     "configurationStatus": "verified_fixed_page",
-    "reviewedAt": "2026-11-27",
+    "reviewedAt": "2026-12-08",
     "readEvidence": {
-      "method": "exa_full_page_and_direct_http",
+      "method": "publisher_robots_and_direct_http",
       "httpStatus": 200,
       "currentVacancyConfirmed": false,
       "closingAt": null
@@ -201,7 +201,7 @@
     "requirements": [],
     "limitations": [
       "Network enquiry page, not one specific vacancy.",
-      "The previous work-with-us URL returned 404; the publisher now lists International Interest on its careers page.",
+      "The careers page directly invites GP expressions of interest and publishes a career enquiries contact. Embedded listings are separate.",
       "No current named host clinic, specific Level 1 or PESCI commitment, or visa sponsorship is established by this enquiry."
     ],
     "sourceType": "first_party_network_employment_register",

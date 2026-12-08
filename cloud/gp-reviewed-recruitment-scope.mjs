@@ -9,10 +9,14 @@ export function reviewedGpRecruitmentText(url,visibleText){
   return section?punctuate(section[1]+'\n'+section[2]):null;
  }
  if(url===ausdocs){
-  const heading=visibleText.match(/(?:^|\n)(General Expressions of Interest)\n[^\n]*\n([^\n]{30,500})/i);
+  const heading=visibleText.match(/(?:^|\n)(General Expressions of Interest)\n([^\n]{1,500})\n([^\n]{30,500})/i);
   const role=visibleText.match(/(?:^|\n)(General Practitioner[^\n]*International Interest\nAusdocs Group\n[^\n]{2,80})(?=\n|$)/i);
   const contact=visibleText.match(/(?:^|\n)(Career Enquiry\n[A-Z0-9._+-]+@ausdocsgroup\.com\.au)(?=\n|$)/i);
-  return heading&&role?punctuate([heading[1],heading[2],role[1],contact?.[1]].filter(Boolean).join('\n')):null;
+  // The publisher moved its individual listings into an embedded board.
+  // The first-party page still explicitly invites GP expressions of interest.
+  if(!heading)return null;
+  const general=/\b(?:GPs?|general practitioners?)\b/i.test(heading[2])&&/\b(?:we welcome|we invite|expressions of interest)\b/i.test(heading[2]);
+  return general||role?punctuate([heading[1],general?heading[2]:null,heading[3],role?.[1],contact?.[1]].filter(Boolean).join('\n')):null;
  }
  return visibleText;
 }

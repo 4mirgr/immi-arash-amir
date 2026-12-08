@@ -1,11 +1,11 @@
 // Owner-private public-page enrichment for Gmail discoveries. Reading a clinic's
 // page is evidence of its published wording, not an accepted job or supervision.
 import {readQueuedPage,PUBLIC_PAGE_REQUEST_LIMIT} from './public-page-worker.mjs';
-import {buildClinicResearchContext,selectClinicResearchLinks,extractClinicResearchStatements} from './clinic-research-context.mjs';
+import {buildClinicResearchContext,selectClinicResearchLinks,extractClinicResearchStatements,clinicResearchPageKind} from './clinic-research-context.mjs';
 import {prepareMailOpportunityDraft,MAIL_OPPORTUNITY_NEW_SOURCE_SQL} from './mail-opportunities.mjs';
 import {checkAutomationMembership} from './automation-membership.mjs';
 import {assessOpportunityFit} from './opportunity-fit.mjs';
-import {assessMailOutreachEvidence,assessGeneralMailOutreachEvidence,MAIL_LEAD_DISCOVERY_VERSION,MAIL_PUBLIC_EVIDENCE_MAX_AGE,mailLeadPublicURL,mailEmployerPublicURL,mailPublicEmployerHints,inferMailLeadEmployerName,isMailEmploymentBoard,mailPageNamesEmployer,mailEmployerIdentityEvidence,resolveOwnedMailClinicSource,selectMailEmployerLinks,discoverMailClinicSocialLinks,hasFreshMailPublicEmployerEvidence,upsertOwnedMailClinicEvidence} from './mail-lead-discovery.mjs';
+import {assessMailOutreachEvidence,assessGeneralMailOutreachEvidence,MAIL_LEAD_DISCOVERY_VERSION,MAIL_PUBLIC_EVIDENCE_MAX_AGE,mailLeadPublicURL,mailEmployerPublicURL,mailPublicEmployerHints,isMailEmploymentBoard,mailPageNamesEmployer,mailEmployerIdentityEvidence,normalizeMailClinicName,resolveOwnedMailClinicSource,selectMailEmployerLinks,discoverMailClinicSocialLinks,upsertOwnedMailClinicEvidence} from './mail-lead-discovery.mjs';
 import {applyOwnedMailClinicBankProof} from './mail-clinic-bank-proof.mjs';
 import {discoverMailEmployerSearch,mailEmployerSearchName} from './mail-lead-search.mjs';
 import {isMailTrackingSourceURL,publishedGPEmployerName,publicGPHeadlineMatchesPage} from './mail-public-job-headline.mjs';
@@ -23,6 +23,10 @@ const hostname=value=>new URL(value).hostname.toLowerCase().replace(/^www\./,'')
 const readOK=record=>['read','read_partial'].includes(record?.status);
 const timestamp=value=>typeof value==='number'?value:Date.parse(value||'');
 const validEmail=value=>typeof value==='string'&&value.length<=254&&/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$/.test(value)&&!NO_REPLY.test(value);
+function employmentPageURL(value){
+ const source=mailResearchURL(value);
+ return source&&/\b(?:jobs?|careers?|vacanc(?:y|ies)|positions?|roles?|general practitioner|gp)\b/i.test(new URL(source).pathname.replace(/[-_/]+/g,' '))?source:null;
+}
 function isGPEmploymentPage(page){
  if(!readOK(page))return false;
  const body=typeof page.text==='string'?page.text.slice(0,50000):'';
@@ -30,10 +34,12 @@ function isGPEmploymentPage(page){
  const patientContext=/\b(?:patients?|registration|rebates?|appointments?|treatment)\b(?![- ](?:centred|centered|focused))/i;
  const absence=/\b(?:no|without)\s+(?:(?:current|open|available|suitable|new)\s+){0,2}(?:GPs?|general practitioners?)\s+(?:vacanc(?:y|ies)|positions?|jobs?|employment|recruitment|applications?)\b|\b(?:GPs?|general practitioners?)\s+(?:vacanc(?:y|ies)|positions?|jobs?|applications?)\b[^.!?;\n]{0,30}\b(?:not (?:currently )?(?:available|open)|closed|filled)\b|\b(?:future|potential|possible)\s+(?:GPs?|general practitioners?)\s+(?:vacanc(?:y|ies)|positions?|jobs?)\b/i;
  let noCurrentPosition=false;
+ const enquiryOnly=/\b(?:expressions? of interest|talent pool|register (?:your|an) interest|future (?:career |job )?(?:opportunities|vacanc(?:y|ies)|positions|openings))\b/i;
  // Recruitment/position wording must concern a GP, not another staff role
  // or a patient's application for registration, rebates or clinical care.
  for(const clause of body.split(/\n+|(?<=[.!?;])\s+/)){
   if(absence.test(clause)){noCurrentPosition=true;continue;}
+  if(enquiryOnly.test(clause))continue;
   for(const match of clause.matchAll(/\bwe (?:are )?(?:seeking|recruiting|looking for|hiring)\b([^.!?;\n]{0,100}?)\b(?:GPs?|general practitioners?)\b/gi))if(!otherRole.test(match[1])&&!patientContext.test(match[1]))return true;
   const position=clause.match(/\b(?:GP|general practitioner)\s+(?:vacanc(?:y|ies)|positions?|jobs?|employment|recruitment)\b|\bGP\s+applications?\s+(?:are\s+)?(?:invited|open|welcome)\b/i);
   if(position&&!otherRole.test(clause.slice(0,position.index))&&!patientContext.test(clause.slice(0,position.index)))return true;
@@ -95,8 +101,8 @@ export function assessMailResearchSource(record,row,now=Date.now()){
  const expired=deadlines.find(item=>item.at<=now);if(expired)add('source_deadline_expired',expired.quote);
  return {restrictions,sourceReviewRequired:restrictions.length>0,publicationClosed:restrictions.some(item=>['source_applications_closed','source_deadline_expired'].includes(item.code)),closesAt:deadlines.length?new Date(Math.min(...deadlines.map(item=>item.at))).toISOString():null,assessment,sourceURL,checkedAt};
 }
-function publicEvidence(pages,rootURL,name,now){
- const normalizedHost=hostname(rootURL),successful=pages.filter(page=>readOK(page)&&mailEmployerPublicURL(page.finalUrl||page.url)&&hostname(page.finalUrl||page.url)===normalizedHost),identity=successful.map(page=>mailEmployerIdentityEvidence(page,name,now)).filter(Boolean),clinicalPages=identity.length?successful:[];
+function publicEvidence(pages,rootURL,name,now,unverifiedURLs){
+ const normalizedHost=hostname(rootURL),successful=pages.filter(page=>!unverifiedURLs.has(page.url)&&readOK(page)&&mailEmployerPublicURL(page.finalUrl||page.url)&&hostname(page.finalUrl||page.url)===normalizedHost),identity=successful.map(page=>mailEmployerIdentityEvidence(page,name,now)).filter(Boolean),clinicalPages=identity.length?successful:[];
  const compatibleRoot=new URL(rootURL);compatibleRoot.search='';
  const research=buildClinicResearchContext({rootURL:compatibleRoot.href,observedAt:new Date(now).toISOString(),pages:clinicalPages.filter(page=>!new URL(page.finalUrl||page.url).search)});
  research.sourcePages=pages.map(page=>({url:page.url,sourceURL:page.finalUrl||page.url,status:page.status,readAt:page.readAt||new Date(now).toISOString(),kind:page.kind||'root'}));
@@ -191,7 +197,7 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
   const contacts=await unsuppressed(recovered.research.contactEvidence),firstContact=contacts[0];if(!firstContact)return null;
   return {...recovered,canonicalApplicationURL:null,recipient:firstContact.value,recipients:[...new Set(contacts.map(contact=>contact.value))],contactBasis:{kind:'source_published_bank_contact',sourceUrl:firstContact.sourceURL,readAt:firstContact.readAt},research:{...recovered.research,contactEvidence:contacts,applicationSource:null}};
  };
- const persist=async (data,draft,{reusedBank=false,hideIdentity=false}={})=>{
+ const persist=async (data,draft,{reusedBank=false,hideIdentity=false,unreadSearchHint=false}={})=>{
   const general=draft.outreachMode==='general_enquiry',outreach=(general?assessGeneralMailOutreachEvidence:assessMailOutreachEvidence)(data,{now});
   const reviewRequired=data.sourceReviewRequired||data.publicationClosed,restrictions=data.sourceRestrictions||[];
   if(reviewRequired||!outreach.verified){draft.status='needs_source_review';draft.readyForReview=false;draft.missing=[...new Set([...(draft.missing||[]),...(reviewRequired?['current_source_requires_review',...restrictions.map(item=>item.code)]:[]),...(!outreach.verified?['public_employer_verification_required']:[])])];}
@@ -204,7 +210,7 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
   // Reusing a prior reading does not renew or replace its bank evidence.
   if(!reusedBank)try{await upsertOwnedMailClinicEvidence(db,context,data,{now,opportunityId:row.id,sourceVersion});}catch{code=code||'clinic_bank_refresh_failed';}
   const freshness=[data.research.verification?.checkedAt,...(data.research.contactEvidence||[]).map(contact=>contact.readAt)].map(timestamp).filter(Number.isFinite);
-  const nextAt=reusedBank?Math.max(now+60000,Math.min(now+DAY,...freshness.map(at=>at+MAIL_PUBLIC_EVIDENCE_MAX_AGE))):now+(prepared&&!general?7*DAY:DAY);
+  const nextAt=reusedBank?Math.max(now+60000,Math.min(now+DAY,...freshness.map(at=>at+MAIL_PUBLIC_EVIDENCE_MAX_AGE))):now+(unreadSearchHint?120000:prepared&&!general?7*DAY:DAY);
   await finish(nextAt);
   return {attempted:1,status:finalStatus,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,contacts:publicContacts,draftReady:prepared,...(code?{code}:{})};
  };
@@ -223,7 +229,14 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
    await search();const discovered=prioritize(searchReceipt.candidates);if(discovered.length)url=discovered[0].url;
   }
   if(!url){await search();url=hints[0]?.url||null;}
-  if(!url){finalStatus='blocked';code='public_employer_source_required';await invalidateSource(code);await finish(now+DAY);return {attempted:1,status:finalStatus,code,publicRequests:0,draftReady:false};}
+  if(!url){
+   finalStatus='blocked';code='public_employer_source_required';
+   // Leads without a safe search query can be retried less often. A later source update
+   // still makes the row due immediately through the version check above.
+   const delay=searchReceipt.status==='public_employer_name_required'?7*DAY:DAY;
+   await invalidateSource(code);await finish(now+delay);
+   return {attempted:1,status:finalStatus,code,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,draftReady:false};
+  }
   const read=async(target,kind='root')=>{
    const result=await pageReader({id:row.id,url:target,data:JSON.stringify({officialBases:[hostname(target)]})},fetcher,sleep,budget);
    const record={...result,url:target,readAt:new Date(now).toISOString(),kind};pages.push(record);return record;
@@ -245,8 +258,23 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
    for(const alternative of alternatives.slice(0,3)){if(budget.remaining<2)break;const found=await read(alternative.url,'alternative_public_source');if(readOK(found)){root=found;break;}}
    if(!readOK(root)){finalStatus='blocked';code=/^[a-z_]{3,80}$/.test(originalReading.status||'')?originalReading.status:'reading_failed';await invalidateSource(code);await finish(now+Math.min(DAY,3600000*2**Math.min(6,Number(lease.attempts)-1)));return {attempted:1,status:finalStatus,code,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,draftReady:false};}
   }
+  const headlineMatchRequired=candidate.research?.discovery?.headlineMatchRequired===true||searchReceipt.mode==='public_gp_attributes';
+  const matchesHeadline=page=>publicGPHeadlineMatchesPage(candidate.publicJobLead,page);
+  const alreadyRead=target=>pages.some(page=>page.url===target||page.finalUrl===target);
+  const untriedHint=item=>!alreadyRead(item.url)&&!priorAttempts.has(item.url);
+  if(headlineMatchRequired&&!matchesHeadline(root)){
+   unverifiedEmployerURLs.add(root.url);
+   for(const hint of hints.filter(untriedHint)){
+    const origin=new URL(hint.url).origin;if(budget.remaining<(budget.policies?.has(origin)?1:2))continue;
+    knownSourceURLs.add(hint.url);
+    const alternative=await read(hint.url,'alternative_public_source');
+    if(matchesHeadline(alternative)){root=alternative;break;}
+    unverifiedEmployerURLs.add(alternative.url);
+   }
+  }
+  const unreadSearchHint=headlineMatchRequired&&!matchesHeadline(root)&&hints.some(untriedHint);
   const rootSource=mailResearchURL(root.finalUrl||root.url);if(!rootSource||hostname(rootSource)!==hostname(root.url))throw Object.assign(Error('source_host_changed'),{code:'source_host_changed'});
-  const headlineMatchRequired=candidate.research?.discovery?.headlineMatchRequired===true||searchReceipt.mode==='public_gp_attributes',headlineMatchVerified=!headlineMatchRequired||publicGPHeadlineMatchesPage(candidate.publicJobLead,root);
+  const headlineMatchVerified=!headlineMatchRequired||matchesHeadline(root);
   const clinicName=headlineMatchVerified?(leadName||publishedGPEmployerName(root)||employerName(root)||bank?.name||''):'';
   if(headlineMatchVerified)publicSourceClinicName=publishedGPEmployerName(root)||(mailEmployerIdentityEvidence(root,clinicName,now)?clinicName:'');
   let employerRoot=mailEmployerIdentityEvidence(root,clinicName,now)?root:null,employerLink=null;
@@ -264,35 +292,47 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
   }
   if(!employerRoot)for(const page of pages)if(readOK(page)&&page.kind!=='public_social')unverifiedEmployerURLs.add(page.url);
   const officialSource=employerRoot?.finalUrl||employerRoot?.url||rootSource,linkBase=new URL(officialSource);linkBase.search='';
-  const following=employerRoot?prioritize(selectClinicResearchLinks(linkBase.href,employerRoot.enrichment?.followLinks,{hasEmail:(employerRoot.enrichment?.contacts||[]).some(contact=>contact.type==='email'),validateURL:mailResearchURL})):[];
+  const firstParty=page=>Boolean(employerRoot&&mailEmployerPublicURL(page.finalUrl||page.url)&&hostname(page.finalUrl||page.url)===hostname(officialSource));
+  const employerNamedInOriginal=Boolean(clinicName&&(normalizeMailClinicName(publishedGPEmployerName(root))===normalizeMailClinicName(clinicName)||mailPageNamesEmployer({title:root.title},clinicName)));
+  const employerLinks=employerRoot?.enrichment?.followLinks||[],hasEmail=(employerRoot?.enrichment?.contacts||[]).some(contact=>contact.type==='email');
+  const selectLinks=links=>selectClinicResearchLinks(linkBase.href,links,{hasEmail,validateURL:mailResearchURL});
+  const following=selectLinks(employerLinks);
+  // The clinic-bank reader normally spends both of its links on contacts and
+  // services. Reserve one explicit careers link for an unresolved job lead.
+  if(employerRoot&&(!isGPEmploymentPage(root)||!firstParty(root)&&!employerNamedInOriginal)){
+   const [career]=selectLinks(employerLinks.filter(link=>employmentPageURL(link?.url)||clinicResearchPageKind(link?.url,link?.label)==='recruitment'));
+   if(career&&!following.some(link=>link.url===career.url))following.splice(hasEmail?0:1,0,career);
+  }
+  const deduplicated=prioritize(following.filter(link=>!alreadyRead(link.url)));
   const previousPages=Array.isArray(candidate.research?.sourcePages)?candidate.research.sourcePages:[];
-  following.sort((a,b)=>Number(previousPages.some(page=>page.url===a.url&&readOK(page)))-Number(previousPages.some(page=>page.url===b.url&&readOK(page))));
+  deduplicated.sort((a,b)=>Number(previousPages.some(page=>page.url===a.url&&readOK(page)))-Number(previousPages.some(page=>page.url===b.url&&readOK(page))));
   // The employer's robots policy is already cached in this request budget, so
   // a remaining single request can still read its contact/services document.
-  for(const link of following){if(budget.remaining<1)break;await read(link.url,link.kind);}
-  const socialSources=employerRoot?discoverMailClinicSocialLinks(pages,officialSource):[];
+  for(const link of deduplicated){if(budget.remaining<1)break;await read(link.url,link.kind);}
+  const socialSources=employerRoot?discoverMailClinicSocialLinks(pages.filter(page=>!unverifiedEmployerURLs.has(page.url)),officialSource):[];
   for(const social of socialSources.slice(0,1)){
    if(budget.remaining<2)break;
    const reading=await read(social.url,'public_social');social.status=reading.status;social.readAt=reading.readAt;social.sourceURL=reading.finalUrl||reading.url;
   }
-  const evidence=publicEvidence(pages,officialSource,clinicName,now),contacts=await unsuppressed(evidence.contacts);
+  const evidence=publicEvidence(pages,officialSource,clinicName,now,unverifiedEmployerURLs),contacts=await unsuppressed(evidence.contacts);
   const publishedFacts=evidence.clinicalFacts.length>0;
-  const currentSource=assessMailResearchSource(headlineMatchVerified?root:{url:root.url,text:'',title:''},row,now),relatedAssessments=headlineMatchVerified?pages.filter(page=>readOK(page)&&page!==root&&mailEmployerPublicURL(page.finalUrl||page.url)&&hostname(page.finalUrl||page.url)===hostname(officialSource)).map(page=>assessMailResearchSource(page,row,now)):[];
+  const rootRelevant=headlineMatchVerified&&(root.url===originalURL||firstParty(root)||employerNamedInOriginal),assessmentPage=rootRelevant?root:headlineMatchVerified&&employerRoot;
+  const currentSource=assessMailResearchSource(assessmentPage||{url:root.url,text:'',title:''},row,now),relatedAssessments=headlineMatchVerified?pages.filter(page=>!unverifiedEmployerURLs.has(page.url)&&readOK(page)&&page!==assessmentPage&&firstParty(page)).map(page=>assessMailResearchSource(page,row,now)):[];
   const priorRestrictions=Array.isArray(candidate.sourceRestrictions)?candidate.sourceRestrictions:[],restrictions=[...new Map([...priorRestrictions,...currentSource.restrictions,...relatedAssessments.flatMap(assessment=>assessment.restrictions)].map(item=>[item.code+'\n'+item.sourceURL,item])).values()].slice(0,12),reviewRequired=candidate.sourceReviewRequired===true||candidate.publicationClosed===true||restrictions.length>0;
   for(const assessment of relatedAssessments)for(const [field,signal] of Object.entries(assessment.assessment.signals))if(signal.status==='restricted'||signal.status==='supported'&&currentSource.assessment.signals[field]?.status==='not_stated')currentSource.assessment.signals[field]=signal;
   currentSource.restrictions=restrictions;currentSource.publicationClosed=currentSource.publicationClosed||relatedAssessments.some(assessment=>assessment.publicationClosed);currentSource.relatedSources=relatedAssessments.map(assessment=>({sourceURL:assessment.sourceURL,checkedAt:assessment.checkedAt,restrictions:assessment.restrictions}));
-  const publicGPPosition=pages.some(isGPEmploymentPage);
-  // A readable homepage or inherited mail label is not a confirmed vacancy.
-  // Only current GP employment wording in pages actually read this turn may
-  // select application mode; otherwise the safe first-enquiry mode remains.
-  const applicationSourceVerified=publicGPPosition&&headlineMatchVerified;
+  const supportsApplication=page=>employmentPageURL(page.finalUrl||page.url)&&isGPEmploymentPage(page)&&(!headlineMatchRequired||matchesHeadline(page));
+  // Prefer the actual clinic posting for a stable identity across job alerts.
+  // A board/search page must explicitly identify the same employer.
+  const applicationPage=employerRoot&&headlineMatchVerified&&(pages.find(page=>firstParty(page)&&supportsApplication(page))||(employerNamedInOriginal&&supportsApplication(root)?root:null));
+  const applicationSourceVerified=Boolean(applicationPage);
   const priorFit=parse(row.fit_json),signalStatus=field=>currentSource.assessment.signals[field]?.status==='supported'?'supported':currentSource.assessment.signals[field]?.status==='restricted'?'restricted':'unknown';
   const fit={...priorFit,level1:signalStatus('level1'),sponsorship:signalStatus('sponsorship'),registration:signalStatus('registration'),pesci:signalStatus('pesci'),priority:reviewRequired?'review':signalStatus('level1')==='supported'&&signalStatus('sponsorship')!=='restricted'?'high':'review',sourceReviewRequired:reviewRequired,sourceRestrictions:restrictions,sourceURL:currentSource.sourceURL,checkedAt:currentSource.checkedAt,assessment:'current_public_page_signals_not_acceptance_probability'};
   const updated={...candidate,clinicName,fit,sourceUnavailable:false,sourceUnavailableReason:null,sourceUnavailableAt:null,sourceReviewRequired:reviewRequired,sourceRestrictions:restrictions,publicationClosed:candidate.publicationClosed===true||currentSource.publicationClosed,...(currentSource.closesAt?{closesAt:currentSource.closesAt}:{}),applicationSourceVerified,publicationBasis:applicationSourceVerified?'public_source_reviewed':'clinic_enquiry_unverified_vacancy',notificationEligible:reviewRequired?false:candidate.notificationEligible,clinicalFacts:publishedFacts?evidence.clinicalFacts:[],clinicalFactBasis:publishedFacts?'source_published_statement':null,clinicalSourceUrl:publishedFacts?evidence.clinicalSourceUrl:null,research:{...evidence.research,...(bank?{matchedOwnBankLeadId:bank.leadId,matchedOwnBankURL:bank.bankURL||bank.url}:{}),contactEvidence:contacts,sourceAssessment:currentSource,originalAdvertisement:{sourceURL:row.source_url||candidate.sourceUrl,status:isMailTrackingSourceURL(row.source_url||candidate.sourceUrl)?'unread_tracking_lead':socialOriginal?'unread_social_lead':switchedOriginal?priorAttempts.get(originalURL)?.status||'unread_original':originalReading.status,readAt:switchedOriginal?priorAttempts.get(originalURL)?.readAt||null:originalReading.readAt},socialSources,discovery:{version:MAIL_LEAD_DISCOVERY_VERSION,employerSource:employerLink?.method||bank?.from||'published_employer_page',searchStatus:searchReceipt.status,searchMode:searchReceipt.mode||'employer_name',headlineMatchRequired,headlineMatchVerified,coverage:'bounded_owned_bank_and_published_public_links',employerCandidates:hints.slice(0,4).map(item=>({url:item.url,discoveryMethod:item.method||item.discoveryMethod,status:pages.find(page=>page.url===item.url)?.status||'discovered_not_read'})),privateEmailIsLeadOnly:true}},researchStatus:employerRoot?'read':'needs_employer_source',researchReadAt:new Date(now).toISOString(),...(contacts.length?{recipient:contacts[0].value,recipients:contacts.map(contact=>contact.value),contactBasis:{kind:'source_published_research_contact',sourceUrl:contacts[0].sourceURL||contacts[0].sourceUrl,readAt:new Date(now).toISOString()}}:{recipient:null,recipients:[],contactBasis:null})};
   updated.canonicalApplicationURL=null;updated.research.applicationSource=null;
-  const rootJobPath=new URL(rootSource).pathname;
-  if(rootJobPath!=='/'&&/(?:jobs?|careers?|vacanc|positions?|roles?|general.practitioner|\bgp\b)/i.test(rootJobPath.replace(/[-_/]+/g,' '))&&headlineMatchVerified&&isGPEmploymentPage(root)&&hasFreshMailPublicEmployerEvidence(updated,{now})){
-   updated.canonicalApplicationURL=rootSource;updated.research.applicationSource={kind:'public_gp_position',sourceURL:rootSource,readAt:root.readAt};
+  if(applicationPage){
+   const sourceURL=employmentPageURL(applicationPage.finalUrl||applicationPage.url);
+   updated.canonicalApplicationURL=sourceURL;updated.research.applicationSource={kind:'public_gp_position',sourceURL,readAt:applicationPage.readAt};
   }
   const draft=await prepare(updated);
   if(!reviewRequired&&headlineMatchVerified&&clinicName&&(!draft.readyForReview||draft.outreachMode==='general_enquiry')&&!assessMailOutreachEvidence(updated,{now}).verified){
@@ -302,7 +342,7 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
     if(replacement.readyForReview&&(!draft.readyForReview||replacement.outreachMode!=='general_enquiry'))return await persist(recovered,replacement,{reusedBank:true});
    }
   }
-  return await persist(updated,draft,{hideIdentity:headlineMatchRequired&&!headlineMatchVerified});
+  return await persist(updated,draft,{hideIdentity:headlineMatchRequired&&!headlineMatchVerified,unreadSearchHint});
  }catch(error){
   finalStatus='failed';code=/^[a-z_]{3,80}$/.test(error?.code||'')?error.code:'private_research_failed';await invalidateSource(code);await finish(now+Math.min(DAY,3600000*2**Math.min(6,Number(lease.attempts)-1)));
   return {attempted:1,status:finalStatus,code,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,draftReady:false};

@@ -375,6 +375,58 @@ test('a blocked original ad may use a separately read explicit public GP positio
  const result=await dispatch(f.env,{...f.options,fetcher});assert.equal(result.draftReady,true);const data=JSON.parse(f.db.prepare('SELECT data_json FROM private_mail_opportunities').get().data_json);assert.equal(data.research.originalAdvertisement.status,'robots_blocked');assert.equal(data.applicationSourceVerified,true);assert.equal(data.sourceUnavailable,false);assert(result.publicRequests<=6);
 });
 
+test('LinkedIn leads found via the clinic bank prioritize the published careers page and use its canonical GP URL',async()=>{
+ const f=fixture(),source='https://www.linkedin.com/jobs/view/123/',career=origin+'/careers/gp-position';
+ f.seed(1,{source_url:source,data:{sourceUrl:source,sourceKind:'linkedin_alert'}});
+ f.db.prepare("INSERT INTO clinic_bank_leads(id,owner_id,profile_id,url,name,created_at,updated_at) VALUES(?,?,'arash',?,?,?,?)").run('linked-clinic',OWNER,origin+'/',clinic,new Date(NOW).toISOString(),new Date(NOW).toISOString());
+ const fetcher=async(url,options)=>{
+  if(url===origin+'/')return new Response(html('<h1>'+clinic+'</h1><a href="/contact">Contact</a><a href="/services">Clinical services</a><a href="/careers/gp-position">GP careers</a>'),{headers:{'Content-Type':'text/html'}});
+  if(url===career)return new Response(html('<p>We are currently expanding. General Practitioner position: apply here for the role.</p>','General Practitioner position'),{headers:{'Content-Type':'text/html'}});
+  return f.fetcher(url,options);
+ };
+ const result=await dispatch(f.env,{...f.options,fetcher});assert.equal(result.draftReady,true);assert(result.publicRequests<=6);
+ const saved=f.db.prepare('SELECT data_json,draft_json FROM private_mail_opportunities').get(),data=JSON.parse(saved.data_json);
+ assert.equal(data.research.originalAdvertisement.status,'unread_social_lead');
+ assert.equal(data.applicationSourceVerified,true);
+ assert.equal(verifiedMailApplicationURL(data,{now:NOW}),career);
+ assert.equal(JSON.parse(saved.draft_json).outreachMode,'job_application');
+ assert(data.research.sourcePages.some(page=>page.sourceURL===origin+'/services'));
+});
+
+test('a first-party GP expression of interest remains an enquiry when the only opportunities are future',async()=>{
+ const f=fixture(),source='https://www.linkedin.com/jobs/view/123/';
+ f.seed(1,{source_url:source,data:{sourceUrl:source,sourceKind:'linkedin_alert'}});
+ f.db.prepare("INSERT INTO clinic_bank_leads(id,owner_id,profile_id,url,name,created_at,updated_at) VALUES(?,?,'arash',?,?,?,?)").run('linked-clinic',OWNER,origin+'/',clinic,new Date(NOW).toISOString(),new Date(NOW).toISOString());
+ const fetcher=async(url,options)=>{
+  if(url===origin+'/')return new Response(html('<h1>'+clinic+'</h1><a href="/contact">Contact</a><a href="/careers/expressions-of-interest">GP careers</a>'),{headers:{'Content-Type':'text/html'}});
+  if(url===origin+'/careers/expressions-of-interest')return new Response(html('<h1>General Practitioner expression of interest</h1><p>GP applications are welcome for future opportunities.</p><p>'+clinical+'</p>','General Practitioner expression of interest'),{headers:{'Content-Type':'text/html'}});
+  return f.fetcher(url,options);
+ };
+ const result=await dispatch(f.env,{...f.options,fetcher});
+ assert.equal(result.draftReady,true);
+ const saved=f.db.prepare('SELECT data_json,draft_json FROM private_mail_opportunities').get(),data=JSON.parse(saved.data_json);
+ assert.equal(data.applicationSourceVerified,false);
+ assert.equal(verifiedMailApplicationURL(data,{now:NOW}),null);
+ assert.equal(JSON.parse(saved.draft_json).outreachMode,'initial_enquiry');
+});
+
+test('an unrelated third-party GP post does not become the discovered clinic’s vacancy',async()=>{
+ const f=fixture(),source='https://www.linkedin.com/jobs/view/123/',unrelated='https://recruit.example.org/jobs/gp';
+ f.seed(1,{source_url:source,data:{sourceUrl:source,sourceKind:'linkedin_alert',publicEmployerHints:[{url:unrelated,clinicName:clinic,discoveryMethod:'connected_public_search',checkedAt:new Date(NOW).toISOString()}]}});
+ const fetcher=async(url,options)=>{
+  if(url===unrelated)return new Response(html('<p>General Practitioner position at Other Medical Centre.</p><p>Visa sponsorship is not available for this position.</p><p>We list selected local providers including <a href="'+origin+'/">official clinic website</a>.</p>','Other Medical Centre — General Practitioner position'),{headers:{'Content-Type':'text/html'}});
+  return f.fetcher(url,options);
+ };
+ const result=await dispatch(f.env,{...f.options,fetcher});assert.equal(result.draftReady,true);assert(result.publicRequests<=6);
+ const saved=f.db.prepare('SELECT data_json,draft_json FROM private_mail_opportunities').get(),data=JSON.parse(saved.data_json);
+ assert.equal(data.research.publicEmployerVerified,true);
+ assert.equal(data.applicationSourceVerified,false);
+ assert.equal(verifiedMailApplicationURL(data,{now:NOW}),null);
+ assert.equal(JSON.parse(saved.draft_json).outreachMode,'initial_enquiry');
+ assert.equal(data.fit.sourceURL,origin+'/');
+ assert.equal(data.sourceRestrictions.length,0);
+});
+
 test('durable failed-source receipts let a later untried employer hint run before repeated failures',async()=>{
  const f=fixture(),hints=['first','second','third'].map(path=>({url:origin+'/'+path,clinicName:clinic,discoveryMethod:'connected_public_search',checkedAt:new Date(NOW).toISOString()}));f.seed(1,{source_url:'https://www.linkedin.com/jobs/view/123/',data:{publicEmployerHints:hints}});
  const requested=[],fetcher=async(url,options)=>{requested.push(url);return /^\/(?:first|second|third)$/.test(new URL(url).pathname)?new Response('Not found',{status:404,headers:{'Content-Type':'text/plain'}}):f.fetcher(url,options);};
@@ -413,6 +465,37 @@ test('unknown-employer tracking notices search only GP/location attributes and r
  }
 });
 
+test('a readable but unrelated geo-search result does not delay or contaminate the next verifiable job',async()=>{
+ for(const sameHost of [true,false]){
+  const f=fixture(),source='https://email.s.seek.com.au/uni/ss/c/synthetic-private-tracker',headline='General Practitioner — $40K sign-on bonus — Adelaide northern suburbs';
+  const unsuitable=(sameHost?origin:'https://conflict.example.org')+'/jobs/unrelated',suitable=origin+'/jobs/gp';
+  f.env.MAIL_LEAD_SEARCH_ENABLED='true';f.env.TAVILY_API_KEY='SYNTHETIC_NOT_A_REAL_SEARCH_KEY';
+  f.seed(1,{source_url:source,clinic_name:'',data:{sourceUrl:source,title:headline,clinicName:'',publicJobLead:buildMailPublicJobLead({url:source,label:headline})}});
+  const fetcher=async url=>{
+   if(url==='https://api.tavily.com/usage')return Response.json({key:{usage:0,limit:1000},account:{current_plan:'Researcher',plan_usage:0,plan_limit:1000,paygo_usage:0,paygo_limit:0}});
+   if(url==='https://api.tavily.com/search')return Response.json({results:[{url:unsuitable,title:'General Practitioner in Adelaide'},{url:suitable,title:'General Practitioner in Adelaide'}]});
+   const {hostname,pathname}=new URL(url);
+   if(!sameHost&&hostname==='conflict.example.org'&&pathname==='/robots.txt')return new Response(null,{status:302,headers:{Location:'/robots-alt.txt'}});
+   if(['/robots.txt','/robots-alt.txt'].includes(pathname))return new Response('',{status:404});
+   if(url===unsuitable)return new Response(html('<h1>'+clinic+'</h1><p>We are seeking a General Practitioner in Adelaide, South Australia southern suburbs with a $10,000 sign-on bonus.</p><p>Visa sponsorship is not available.</p><p>Contact the recruitment team at wrong@clinic.example.org.</p>'),{headers:{'Content-Type':'text/html'}});
+   assert.equal(url,suitable);
+   return new Response(html('<h1>'+clinic+'</h1><p>'+clinical+'</p><p>We are seeking a General Practitioner in Adelaide, South Australia northern suburbs with a $40,000 sign-on bonus.</p><p>GP applications: manager@clinic.example.org.</p><script type="application/ld+json">'+JSON.stringify({'@type':'JobPosting',hiringOrganization:{name:clinic,url:origin+'/'}})+'</script>'),{headers:{'Content-Type':'text/html'}});
+  };
+  let now=NOW,result=await dispatch(f.env,{...f.options,fetcher,now});assert(result.publicRequests<=6);
+  if(!sameHost){
+   assert.equal(result.draftReady,false);
+   now+=120000;
+   assert.equal(f.db.prepare('SELECT next_attempt_at FROM private_mail_opportunity_research').get().next_attempt_at,now);
+   result=await dispatch(f.env,{...f.options,fetcher,now});assert(result.publicRequests<=6);
+  }
+  assert.equal(result.draftReady,true);
+  const data=JSON.parse(f.db.prepare('SELECT data_json FROM private_mail_opportunities').get().data_json);
+  assert.equal(verifiedMailApplicationURL(data,{now}),suitable);
+  assert.deepEqual(data.recipients,['manager@clinic.example.org']);
+  assert.equal(data.sourceRestrictions.length,0);
+ }
+});
+
 test('canonical application keys use only fresh verified public job URLs and never a clinic homepage or tracker',async()=>{
  const f=fixture();f.seed();await dispatch(f.env,f.options);const candidate=JSON.parse(f.db.prepare('SELECT data_json FROM private_mail_opportunities').get().data_json);assert.equal(verifiedMailApplicationURL(candidate,{now:NOW}),origin+'/jobs/gp');
  const alias={...structuredClone(candidate),key:'https://click.example.org/synthetic-other-mailbox-tracker'};assert.equal(verifiedMailApplicationURL(alias,{now:NOW}),origin+'/jobs/gp');
@@ -426,6 +509,20 @@ test('actual dispatch never promotes rejected/null or legacy private titles into
   const f=fixture();f.env.MAIL_LEAD_SEARCH_ENABLED='true';f.env.TAVILY_API_KEY='SYNTHETIC_NOT_A_REAL_SEARCH_KEY';f.seed(1,{source_url:null,clinic_name:'',data:{sourceUrl:null,clinicName:'',title:'General Practitioner personal invitation for Dr Synthetic',...(typed?{publicJobLead:null}:{})}});
   let provider=0;const result=await dispatch(f.env,{...f.options,fetcher:async()=>{provider++;throw Error('Private title must never leave server');}});assert.equal(result.draftReady,false);assert.equal(provider,0);assert.equal(result.publicRequests,0);const receipt=JSON.parse(f.db.prepare('SELECT receipt_json FROM private_mail_opportunity_research').get().receipt_json);assert.equal(receipt.searchStatus,'public_employer_name_required');assert.equal(receipt.searchRequests,0);
  }
+});
+
+test('a lead with no safe public query leaves daily research to the actionable queue and can wake when new evidence arrives',async()=>{
+ const f=fixture(),day=86400000;
+ f.env.MAIL_LEAD_SEARCH_ENABLED='true';f.env.TAVILY_API_KEY='SYNTHETIC_NOT_A_REAL_SEARCH_KEY';
+ f.seed(1,{source_url:null,clinic_name:'',data:{sourceUrl:null,clinicName:'',title:'General Practitioner private interview invitation for a named person',publicJobLead:null}});
+ assert.equal((await dispatch(f.env,f.options)).code,'public_employer_source_required');
+ const receipt=f.db.prepare('SELECT receipt_json,next_attempt_at FROM private_mail_opportunity_research').get();
+ assert.equal(JSON.parse(receipt.receipt_json).searchStatus,'public_employer_name_required');
+ assert.equal(receipt.next_attempt_at,NOW+7*day);
+ assert.equal((await dispatch(f.env,{...f.options,now:NOW+day})).status,'idle');
+ const discovered=f.db.prepare('SELECT data_json FROM private_mail_opportunities').get(),data={...JSON.parse(discovered.data_json),clinicName:clinic,sourceUrl:origin+'/jobs/gp'};
+ f.db.prepare('UPDATE private_mail_opportunities SET clinic_name=?,source_url=?,data_json=?,updated_at=? WHERE id=?').run(clinic,data.sourceUrl,JSON.stringify(data),NOW+day+1,ID(1));
+ assert.equal((await dispatch(f.env,{...f.options,now:NOW+day+1})).draftReady,true);
 });
 
 test('actual dispatch may search a clinic name derived only after a fresh public JobPosting read',async()=>{

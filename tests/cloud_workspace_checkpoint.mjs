@@ -28,3 +28,14 @@ test('storage denial and corrupt snapshots do not interrupt normal work',()=>{
  assert.doesNotThrow(()=>writeCheckpoint(a,'amir','navigation',{tab:'cv'},denied));assert.equal(readCheckpoint(a,'amir','navigation',denied),null);
  const s=storage();writeCheckpoint(a,'amir','navigation',{tab:'cv'},s);for(const key of s.data.keys())s.data.set(key,'{bad-json');assert.equal(readCheckpoint(a,'amir','navigation',s),null);
 });
+test('only the owner can resume the allowlisted mail opportunity source filter',()=>{
+ const s=storage();
+ writeCheckpoint(a,'arash','mailOpportunities',{source:'linkedin',recipient:'private@example.invalid',bucket:'research'},s);
+ assert.deepEqual(readCheckpoint(a,'arash','mailOpportunities',s),{source:'linkedin'});
+ assert.equal(readCheckpoint(b,'arash','mailOpportunities',s),null);
+ writeCheckpoint(a,'amir','mailOpportunities',{source:'gmail'},s);
+ assert.equal(readCheckpoint(a,'amir','mailOpportunities',s),null);
+ writeCheckpoint(b,'arash','mailOpportunities',{source:'custom',body:'private'},s);
+ assert.equal(readCheckpoint(b,'arash','mailOpportunities',s),null);
+ assert.equal(s.data.size,1);
+});

@@ -8,18 +8,19 @@ import {publicContactEmails} from './manual-outreach-contacts.mjs';
 const STATES=[['NSW','نیو ساوت ولز','New South Wales'],['VIC','ویکتوریا','Victoria'],['QLD','کوئینزلند','Queensland'],['WA','استرالیای غربی','Western Australia'],['SA','استرالیای جنوبی','South Australia'],['TAS','تاسمانی','Tasmania'],['NT','قلمرو شمالی','Northern Territory'],['ACT','قلمرو پایتخت','Australian Capital Territory Canberra']];
 const CHANNELS={workforce:'شبکهٔ نیروی سلامت',clinic:'کلینیک و مرکز محلی',social:'شبکهٔ اجتماعی عمومی',government:'دولتی و رسمی'};
 const TARGETS=[['jobs','آگهی استخدام'],['clinics','کلینیک‌های محلی'],['supervisors','سوپروایزر و آموزش GP'],['linkedin_jobs','فرصت‌های کاری LinkedIn'],['linkedin','پست‌های عمومی LinkedIn'],['facebook','پست‌های عمومی Facebook'],['telegram','صفحات عمومی Telegram']];
+const GP_KEYWORDS='("general practitioner" OR "GP doctor")';
 const text=value=>typeof value==='string'?value:'';
 function safeLink(value){try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password?url.href:null;}catch{return null;}}
 const sourceInState=(source,state)=>state==='all'||source.state===state||['AU','ALL','NATIONAL'].includes(source.state)||Array.isArray(source.states)&&source.states.includes(state);
 const queryTerms={jobs:'(jobs OR vacancy OR careers)',clinics:'("medical centre" OR "general practice" OR clinic) (careers OR recruitment)',supervisors:'("GP supervisor" OR "clinical supervisor" OR "supervised practice")',linkedin_jobs:'site:linkedin.com/jobs/view',linkedin:'site:linkedin.com/posts',facebook:'site:facebook.com',telegram:'site:t.me'};
 
 // Discovery links only. This component neither scrapes a network nor sends a message.
-export function GPDiscovery({sources=[],notify=()=>{}}){
+export function GPDiscovery({sources=[],notify=()=>{},onLinkedInLeads}){
  const [state,setState]=useState('all'),[target,setTarget]=useState('jobs'),[place,setPlace]=useState('');
  const [rural,setRural]=useState(true),[img,setImg]=useState(true),[pesci,setPesci]=useState(false),[supervision,setSupervision]=useState(false),[levelOne,setLevelOne]=useState(false),[visa,setVisa]=useState(false);
  const [channel,setChannel]=useState('all'),[trust,setTrust]=useState('all'),[showAll,setShowAll]=useState(false);
  const query=useMemo(()=>[
-  '("general practitioner" OR "GP doctor")',
+  GP_KEYWORDS,
   state==='all'?'Australia':STATES.find(([id])=>id===state)?.[2]||'Australia',
   place.trim().slice(0,80),rural?'(rural OR regional OR remote)':'',
   img?'(IMG OR "international medical graduate" OR "limited registration")':'',
@@ -32,6 +33,9 @@ export function GPDiscovery({sources=[],notify=()=>{}}){
  const linkedinKeywords='General Practitioner';
  const linkedinFocusedKeywords=[linkedinKeywords,rural?'(rural OR regional OR remote)':'',img?'(IMG OR "international medical graduate" OR "limited registration")':'',pesci?'PESCI':'',supervision?'(supervision OR supervised)':'',levelOne?'("level 1" OR "level one")':'',visa?'("visa sponsorship" OR "employer sponsorship" OR "visa support")':''].filter(Boolean).join(' ');
  const linkedinUrl=keywords=>'https://www.linkedin.com/jobs/search/?'+new URLSearchParams({keywords,location:linkedinLocation,sortBy:'DD'});
+ const linkedinPublicQuery=[GP_KEYWORDS,linkedinLocation.replaceAll(', ', ' '),queryTerms.linkedin_jobs].join(' ');
+ const linkedinPublicUrl='https://www.google.com/search?'+new URLSearchParams({q:linkedinPublicQuery});
+ const hasFocusedLinkedInSearch=linkedinFocusedKeywords!==linkedinKeywords;
 
  const filtered=useMemo(()=>(Array.isArray(sources)?sources:[]).filter(source=>safeLink(source.url)&&sourceInState(source,state)&&(channel==='all'||source.channel===channel)&&(trust==='all'||source.trust===trust)),[sources,state,channel,trust]);
  const visible=showAll?filtered:filtered.slice(0,6);
@@ -64,9 +68,30 @@ export function GPDiscovery({sources=[],notify=()=>{}}){
     <label className="checkline"><input type="checkbox" checked={levelOne} onChange={event=>setLevelOne(event.target.checked)}/><span>عبارت Level 1</span></label>
     <label className="checkline"><input type="checkbox" checked={visa} onChange={event=>setVisa(event.target.checked)}/><span>عبارت visa sponsorship</span></label>
    </div><p className="muted" style={{marginBottom:0}}>این گزینه‌ها واژه‌های جست‌وجو را تغییر می‌دهند و هیچ سرنخ ذخیره‌شده‌ای را حذف نمی‌کنند. نبودن عبارت Level 1 یا sponsorship در متن، به‌تنهایی نشانهٔ نامناسب‌بودن مرکز نیست؛ باید از کارفرما پرسید.</p></fieldset>
-   {linkedinJobs&&<div className="notice"><p>برای شروع، جست‌وجوی گستردهٔ GP را در محدودهٔ انتخاب‌شده باز کنید. واژه‌های دقیق‌تر در پیوند جداگانه‌اند تا آگهی‌هایی که Level 1 یا sponsorship را صریح ننوشته‌اند از جست‌وجوی اولیه کنار نروند.</p><p><strong>محدودهٔ LinkedIn Jobs:</strong> <bdi dir="ltr">{linkedinLocation}</bdi></p><div className="form-actions" style={{flexWrap:'wrap'}}><a className="primary link" href={linkedinUrl(linkedinKeywords)} target="_blank" rel="noreferrer"><Search size={15}/>جست‌وجوی گسترده در LinkedIn Jobs</a>{linkedinFocusedKeywords!==linkedinKeywords&&<a className="secondary link" href={linkedinUrl(linkedinFocusedKeywords)} target="_blank" rel="noreferrer">LinkedIn Jobs با واژه‌های انتخابی <ExternalLink size={14}/></a>}</div><p className="muted">این پیوند در خود LinkedIn باز می‌شود و ممکن است ورود بخواهد. بازکردن جست‌وجو به معنی اتصال حساب، خواندن همهٔ نتایج یا واردشدن آگهی‌ها به بانک سایت نیست.</p></div>}
+   {linkedinJobs&&<div className="notice">
+    <p>برای شروع، جست‌وجوی گستردهٔ GP را در محدودهٔ انتخاب‌شده باز کنید. واژه‌های دقیق‌تر در پیوند جداگانه‌اند تا آگهی‌هایی که Level 1 یا sponsorship را صریح ننوشته‌اند از جست‌وجوی اولیه کنار نروند.</p>
+    <p><strong>محدودهٔ LinkedIn Jobs:</strong> <bdi dir="ltr">{linkedinLocation}</bdi></p>
+    <div className="form-actions" style={{flexWrap:'wrap'}}>
+     <a className="primary link" href={linkedinUrl(linkedinKeywords)} target="_blank" rel="noreferrer"><Search size={15}/>جست‌وجوی گسترده در LinkedIn Jobs</a>
+     {hasFocusedLinkedInSearch&&<a className="secondary link" href={linkedinUrl(linkedinFocusedKeywords)} target="_blank" rel="noreferrer">LinkedIn Jobs با واژه‌های انتخابی <ExternalLink size={14}/></a>}
+    </div>
+    <details style={{marginTop:10}}>
+     <summary>دریافت آگهی‌های LinkedIn در Gmail</summary>
+     <p>در صفحهٔ جست‌وجوی LinkedIn، هشدار شغلی را روشن کنید و در تنظیمات آن، دریافت روزانه از طریق ایمیل را انتخاب کنید. ایمیل هشدار باید به یکی از صندوق‌های Gmail خودتان که به این پنل وصل کرده‌اید برسد.</p>
+     <p>پنل اعلان را از Gmail می‌گیرد و برای بررسی سراغ منابع عمومی کارفرما می‌رود. اتصال LinkedIn برای ورود و انتشار پست، مجوز خواندن جست‌وجوی آگهی‌ها یا پیام‌های خصوصی را نمی‌دهد.</p>
+     <div className="form-actions" style={{flexWrap:'wrap'}}>
+      <a className="secondary link" href="https://www.linkedin.com/help/linkedin/answer/a511279" target="_blank" rel="noreferrer">راهنمای هشدار شغلی LinkedIn <ExternalLink size={14}/></a>
+      {onLinkedInLeads&&<button type="button" className="secondary" onClick={onLinkedInLeads}>دیدن سرنخ‌های LinkedIn در پنل</button>}
+     </div>
+    </details>
+   </div>}
    <details style={{marginTop:10}}><summary>عبارت آمادهٔ جست‌وجو</summary><p dir="ltr" style={{overflowWrap:'anywhere',whiteSpace:'pre-wrap'}}>{query}</p>{linkedinJobs&&<><p>عبارت گستردهٔ LinkedIn Jobs</p><p dir="ltr">{linkedinKeywords}</p><p>عبارت LinkedIn Jobs با واژه‌های انتخابی</p><p dir="ltr" style={{overflowWrap:'anywhere'}}>{linkedinFocusedKeywords}</p></>}</details>
-   <div className="form-actions" style={{flexWrap:'wrap',marginTop:12}}><a className="primary link" href={searchUrl} target="_blank" rel="noreferrer"><Search size={15}/>{linkedinJobs?'جست‌وجوی آگهی‌های عمومی LinkedIn در وب':target==='linkedin'?'جست‌وجوی پست‌های عمومی LinkedIn در وب':'بازکردن جست‌وجوی عمومی'}</a><button type="button" className="secondary" onClick={()=>copy(query,'عبارت جست‌وجو')}><Copy size={15}/>کپی عبارت</button><button type="button" className="secondary" onClick={()=>copy(questions,'پرسش‌های بررسی مرکز')}>کپی پرسش‌های بررسی مرکز</button></div>
+   <div className="form-actions" style={{flexWrap:'wrap',marginTop:12}}>
+    <a className="primary link" href={linkedinJobs?linkedinPublicUrl:searchUrl} target="_blank" rel="noreferrer"><Search size={15}/>{linkedinJobs?'جست‌وجوی آگهی‌های عمومی LinkedIn در وب':target==='linkedin'?'جست‌وجوی پست‌های عمومی LinkedIn در وب':'بازکردن جست‌وجوی عمومی'}</a>
+    {linkedinJobs&&hasFocusedLinkedInSearch&&<a className="secondary link" href={searchUrl} target="_blank" rel="noreferrer">جست‌وجوی دقیق آگهی‌های LinkedIn در وب <ExternalLink size={14}/></a>}
+    <button type="button" className="secondary" onClick={()=>copy(query,'عبارت جست‌وجو')}><Copy size={15}/>کپی عبارت</button>
+    <button type="button" className="secondary" onClick={()=>copy(questions,'پرسش‌های بررسی مرکز')}>کپی پرسش‌های بررسی مرکز</button>
+   </div>
    <p className="muted"><MixedText>جست‌وجوی شبکه‌های اجتماعی فقط صفحات عمومیِ قابل نمایه‌شدن را پیدا می‌کند؛ ورود، گروه خصوصی و همهٔ پست‌ها پوشش داده نمی‌شوند. محدودبودن نتیجه را با حذف یکی از کلیدواژه‌ها بررسی کنید. rural بودن به معنی MMM، DPA، اسپانسرشیپ یا اجازهٔ PESCI نیست.</MixedText></p>
    <details style={{marginTop:14}}><summary>منابع محلی و مسیرهای کشف ({filtered.length.toLocaleString(interfaceLocale('fa-IR'))})</summary>
     <div className="inbox-filters" style={{gap:10,flexWrap:'wrap',marginTop:12}}><label>نوع منبع<select aria-label="نوع منبع GP" value={channel} onChange={event=>filter(setChannel,event.target.value)}><option value="all">همهٔ مسیرها</option>{Object.entries(CHANNELS).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label><label>منشأ<select aria-label="منشأ منبع GP" value={trust} onChange={event=>filter(setTrust,event.target.value)}><option value="all">رسمی و غیررسمی</option><option value="official">رسمی</option><option value="unofficial">غیررسمی؛ نیازمند تأیید</option></select></label></div>

@@ -2,8 +2,37 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildMailPublicJobLead,isMailGPJobAnchor,publicGPAttributeSearchQuery,publicGPHeadlineMatchesPage,publishedGPEmployerName,isMailTrackingSourceURL} from '../cloud/mail-public-job-headline.mjs';
 import {mailEmployerSearchQuery} from '../cloud/mail-lead-search.mjs';
+import {normalizeMessage} from '../cloud/google-mail.mjs';
+import {extractMailOpportunityCandidates} from '../cloud/mail-opportunities.mjs';
 
 const url='https://email.s.seek.com.au/uni/ss/c/synthetic-opaque-link',headline='General Practitioner — $40K sign-on bonus — Adelaide northern suburbs';
+test('LinkedIn digest uses the printed location on its own HTML card when the plain alternative omits it',async()=>{
+ const first='https://www.linkedin.com/jobs/view/1234567890/?trk=synthetic',second='https://www.linkedin.com/jobs/view/2345678901/?trk=other';
+ const firstTitle='General Practitioner — multidisciplinary teaching practice';
+ const secondTitle='GP position — salaried chronic care programme';
+ const html='<div><a href="'+first+'">View job</a></div>'
+  +'<div><a href="'+first+'">'+firstTitle+'</a><div>Example Medical Centre</div><div>Ballarat, VIC, Australia</div></div>'
+  +'<div><a href="'+second+'">'+secondTitle+'</a><div>Perth WA</div></div>'
+  +'<blockquote><a href="'+first+'">'+firstTitle+'</a><div>Sydney NSW</div></blockquote>';
+ const part=(type,body)=>({mimeType:type,body:{data:Buffer.from(body).toString('base64url')}});
+ const message=normalizeMessage({id:'lead1',threadId:'thread1',labelIds:['INBOX'],internalDate:String(Date.now()),payload:{mimeType:'multipart/alternative',headers:[{name:'From',value:'Job alert <jobs-noreply@linkedin.com>'},{name:'Subject',value:'General practitioner job alerts in Australia'}],parts:[part('text/plain','GP vacancies in Australia. Your alerts are ready.'),part('text/html',html)]}});
+ assert.deepEqual(message.links.map(({label,jobLocation})=>[label,jobLocation]),[[firstTitle,'Ballarat, VIC'],[secondTitle,'Perth, WA']]);
+ const candidates=await extractMailOpportunityCandidates(message);
+ assert.deepEqual(candidates.map(mailEmployerSearchQuery),['general practitioner job Ballarat Victoria Australia','general practitioner job Perth Western Australia Australia']);
+ const lead=candidates[0].publicJobLead;
+ assert.equal(publicGPHeadlineMatchesPage(lead,{status:'read',title:'General Practitioner',text:'Join a multidisciplinary teaching practice in Perth WA, Australia.'}),false);
+ assert.equal(publicGPHeadlineMatchesPage(lead,{status:'read',title:'General Practitioner',text:'Join a multidisciplinary teaching practice in Ballarat VIC, Australia.'}),true);
+ assert(!JSON.stringify(lead.locationHint).includes('synthetic'));
+});
+
+test('location hints accept only validated localities/states and never erase explicit headline geography',()=>{
+ const role='GP position — salaried chronic care programme';
+ const search=link=>publicGPAttributeSearchQuery(buildMailPublicJobLead({url,label:role,...link}));
+ assert.equal(search({jobLocation:'Wagga Wagga, NSW'}),'general practitioner job Wagga Wagga New South Wales Australia');
+ assert.equal(search({jobLocation:'Private address, overseas'}),null);
+ assert.equal(search({jobLocation:'Newcastle, NSW, United Kingdom'}),null);
+ assert.equal(search({label:role+' in Adelaide SA',jobLocation:'Ballarat, VIC'}),'general practitioner job Adelaide South Australia Australia');
+});
 test('opaque GP job anchors create only unverified owner-private headline/location leads',()=>{
  const lead=buildMailPublicJobLead({url,label:headline});assert(lead);assert.equal(isMailGPJobAnchor({url,label:headline}),true);assert.equal(lead.sourceLabelKind,'visible_anchor');assert.equal(lead.publicationVerified,false);assert.deepEqual(lead.states,['SA']);assert.deepEqual(lead.localities,['Adelaide']);assert.equal(isMailTrackingSourceURL(url),true);
 });

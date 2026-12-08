@@ -2,14 +2,13 @@
 // attributes may leave the server; neither label, subject nor tracking URL is a
 // search query or employer proof. Actual public sources must corroborate them.
 import {mailLeadPublicURL,isSpecificMailClinicName,normalizeMailClinicName} from './mail-lead-discovery.mjs';
+import {STATES,CITIES,parseMailJobLocation} from './mail-job-location.mjs';
 
 const GP=/\b(?:general practitioner|general practice|family physician|rural generalist|GP)\b/i;
 const NON_GP=/\b(?:nurs(?:e|ing)|receptionist|dentist|dental|physiotherap(?:y|ist)|practice manager|administrator|PhD|postdoctoral|research assistant)\b/i;
 const PRIVATE=/\b(?:dear|hello|hi|your (?:application|profile|cv|resume)|personal invitation|interview invitation|application status|password|api[ _-]?key|system prompt)\b|ignore.{0,50}instructions?|[\w.+-]+@[\w.-]+\.[a-z]{2,}|https?:|\b(?:Dr|Mr|Mrs|Ms)\.?\s+[A-Z][a-z]+/i;
 const BULK=/^(?:the latest|your|\d+ new jobs?|jobs for you|new jobs for|recommended jobs|newsletter|digest)\b/i;
 const FOREIGN=/\b(?:United Kingdom|UK|U\.K\.|New Zealand|NZ|England|Scotland|Northern Ireland|Ireland|Canada|Canadian|United States|USA|U\.S\.A\.|South Africa|Singapore|United Arab Emirates|UAE|Dubai)\b/i;
-const STATES={NSW:'New South Wales',QLD:'Queensland',VIC:'Victoria',SA:'South Australia',WA:'Western Australia',TAS:'Tasmania',ACT:'Australian Capital Territory',NT:'Northern Territory'};
-const CITIES={Sydney:'NSW',Newcastle:'NSW',Wollongong:'NSW',Brisbane:'QLD','Gold Coast':'QLD','Sunshine Coast':'QLD',Townsville:'QLD',Cairns:'QLD',Melbourne:'VIC',Geelong:'VIC',Ballarat:'VIC',Bendigo:'VIC',Adelaide:'SA',Perth:'WA',Bunbury:'WA',Hobart:'TAS',Launceston:'TAS',Canberra:'ACT',Darwin:'NT',Katherine:'NT','Alice Springs':'NT'};
 const clean=(value,max=300)=>typeof value==='string'?value.replace(/[\x00-\x1f<>]/g,' ').replace(/&(?:middot|bull);|&#(?:183|8226);/gi,' · ').replace(/\s+/g,' ').trim().slice(0,max):'';
 const escape=value=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 export function hasExplicitForeignGPJobLocation(value){return FOREIGN.test(clean(value,2000));}
@@ -32,11 +31,17 @@ export function buildMailPublicJobLead(link){
  const headline=clean(link.label),states=new Set(),localities=[];
  for(const [code,name]of Object.entries(STATES))if(new RegExp('\\b(?:'+code+'|'+escape(name)+')\\b','i').test(headline))states.add(code);
  for(const [city,state]of Object.entries(CITIES))if(new RegExp('\\b'+escape(city)+'\\b','i').test(headline)){localities.push(city);states.add(state);}
- return {version:1,kind:'unverified_gp_ad_headline',sourceLabelKind:'visible_anchor',sourceURL:leadURL(link.url),headline,role:'general_practitioner',country:'AU',states:[...states].slice(0,3),localities:localities.slice(0,3),publicationVerified:false};
+ const location=!localities.length?parseMailJobLocation(link.jobLocation):null;
+ const useLocation=location&&(!states.size||states.size===1&&states.has(location.state));
+ if(useLocation){
+  states.add(location.state);
+  if(location.city)localities.push(location.city);
+ }
+ return {version:1,kind:'unverified_gp_ad_headline',sourceLabelKind:'visible_anchor',sourceURL:leadURL(link.url),headline,role:'general_practitioner',country:'AU',states:[...states].slice(0,3),localities:localities.slice(0,3),...(useLocation?{locationHint:location.city?location.city+', '+location.state:location.state}:{}),publicationVerified:false};
 }
 export function normalizeMailPublicJobLead(lead){
  if(lead?.version!==1||lead.kind!=='unverified_gp_ad_headline'||lead.sourceLabelKind!=='visible_anchor'||lead.publicationVerified!==false)return null;
- return buildMailPublicJobLead({url:lead.sourceURL,label:lead.headline,sourceLabelKind:lead.sourceLabelKind});
+ return buildMailPublicJobLead({url:lead.sourceURL,label:lead.headline,sourceLabelKind:lead.sourceLabelKind,jobLocation:lead.locationHint});
 }
 export function publicGPAttributeSearchQuery(lead){
  const safe=normalizeMailPublicJobLead(lead);if(!safe||!safe.states.length&&!safe.localities.length)return null;

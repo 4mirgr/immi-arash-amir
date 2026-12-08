@@ -108,6 +108,16 @@ test('relocated Ausdocs publisher keeps the international enquiry and excludes o
  assert.equal(read.status,'read');
  assert.deepEqual(read.enrichment.contacts.map(contact=>contact.value),['fixture@ausdocsgroup.com.au']);
 });
+test('Ausdocs careers page with embedded postings still imports only its own published GP enquiry',()=>{
+ const source=defs.find(s=>s.id==='reviewed-ausdocs-img-network');
+ const body=html('<h2>General Expressions of Interest</h2><p>If you’re a General Practitioner, nurse, or experienced medical administration professional, we welcome general expressions of interest.</p><p>Submit your details today and we will discuss future opportunities across our network.</p><iframe title="Ausdocs expressions of interest" src="https://ads.example.invalid/"></iframe><h2>Other roles</h2><p>A separate role offers immediate sponsorship.</p><h3>Career Enquiry</h3><p><a href="mailto:fixture@ausdocsgroup.com.au">fixture@ausdocsgroup.com.au</a></p>');
+ const [row]=normalize(source,body);
+ assert.equal(row.kind,'employment_register');
+ assert.match(row.fullText,/welcome general expressions of interest/);
+ assert.doesNotMatch(row.fullText,/sponsorship|other roles|International Interest/i);
+ assert.deepEqual(row.contactEvidence.map(contact=>contact.value),['fixture@ausdocsgroup.com.au']);
+ assert.throws(()=>normalize(source,body.replace('General Practitioner, nurse, or experienced medical administration professional','nurse or experienced medical administration professional')),/reviewed_gp_job_section_missing/);
+});
 test('registered rotation obeys robots before body fetch and keeps source/record budgets bounded',async()=>{
  const start=allActive.findIndex(s=>s.id===active[0].id),f=fixture(start),calls=[];
  const receipt=await collectRegisteredSources(f.env,async(url,options)=>{calls.push({url,options});assert.equal(options.redirect,'manual');if(url.endsWith('/robots.txt'))return new Response('User-agent: *\nDisallow: /');throw Error('No feed should be fetched after robots deny');});

@@ -11,6 +11,16 @@ test('separate GP anchor headlines survive opaque newsletter links as private un
  for(const candidate of candidates){assert.equal(candidate.publicJobLead.publicationVerified,false);assert.equal(candidate.clinicName,'');assert(!candidate.recipient);assert.equal(candidate.provenance.publicationVerified,false);assert(!candidate.publicJobLead.headline.includes('Your GP job opportunities'));}
  assert(!candidates[0].sourceText.includes(second.label));assert(!candidates[1].sourceText.includes(first.label));
 });
+test('a LinkedIn job button does not hide a later real GP anchor for the same canonical listing',async()=>{
+ const title='General Practitioner Perth — long-term GP role',links=[
+  {url:'https://www.linkedin.com/comm/jobs/view/12345/?trackingId=button',label:'View job'},
+  {url:'https://www.linkedin.com/jobs/view/12345/?trackingId=title',label:title},
+  {url:'https://www.linkedin.com/jobs/view/98765/',label:'Registered Nurse'},
+ ];
+ const message={...digest(links,'Australia GP careers. '+title),from:'LinkedIn <jobs-noreply@linkedin.com>'};
+ const candidates=await extractMailOpportunityCandidates(message);
+ assert.equal(candidates.length,1);assert.equal(candidates[0].sourceUrl,'https://www.linkedin.com/jobs/view/12345/');assert.equal(candidates[0].publicJobLead.headline,title);assert.deepEqual(candidates[0].publicJobLead.states,['WA']);
+});
 test('repeated generic anchors cannot borrow another listing’s clinic, contact or supervision text',async()=>{
  const links=[{url:'https://mail.example.org/track/one',label:'General Practitioner opportunity'},{url:'https://mail.example.org/track/two',label:'General Practitioner opportunity'}],body='Australia GP vacancies. Harbour Medical Centre provides chronic disease management. Apply to owner@harbour.example.org. Level 1 supervision and employer visa sponsorship are confirmed.';
  const candidates=await extractMailOpportunityCandidates(digest(links,body));assert.equal(candidates.length,2);

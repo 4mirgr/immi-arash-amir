@@ -13,12 +13,13 @@ import {applyOwnedMailClinicBankProof} from './mail-clinic-bank-proof.mjs';
 import {hydrateMailOpportunityEdit,handleMailOpportunityEditsRequest} from './mail-opportunity-edits.mjs';
 import {isMailGPJobAnchor,buildMailPublicJobLead,hasExplicitForeignGPJobLocation} from './mail-public-job-headline.mjs';
 
-const DAY=86400000,MAX_AGE=14*DAY,GENERAL_WAIT=5*DAY,MAX_INPUTS=8,MAX_CANDIDATES=3;
+const DAY=86400000,MAX_AGE=14*DAY,GENERAL_WAIT=5*DAY,MAX_INPUTS=8,MAX_CANDIDATES=3,INPUT_LEASE_MS=300000,MESSAGE_FINGERPRINT_VERSION=2;
 const LAST_RESEARCH="(SELECT r.last_read_at FROM private_mail_opportunity_research r WHERE r.opportunity_id=o.id AND r.owner_id=o.owner_id AND r.google_sub=o.google_sub)";
 const DRAFT_RECIPIENTS="json_each(json_extract(o.draft_json,'$.recipients'))";
 const PRIOR_CONTACT_MATCH="q.owner_id IN (o.root_owner_id,o.root_owner_id||':secondary') AND q.profile_id='arash' AND q.status IN ('queued','sending','sent','delivery_unknown') AND json_extract(q.mail_opportunity_context,'$.id')=o.id";
 const ALL_RECIPIENTS_CONTACTED=`EXISTS(SELECT 1 FROM ${DRAFT_RECIPIENTS} d) AND NOT EXISTS(SELECT 1 FROM ${DRAFT_RECIPIENTS} d WHERE NOT EXISTS(SELECT 1 FROM google_send_queue q WHERE ${PRIOR_CONTACT_MATCH} AND q.recipient=d.value))`;
 const PRIOR_CONTACT=`CASE WHEN ${ALL_RECIPIENTS_CONTACTED} THEN (SELECT json_object('status',CASE WHEN q.status='sent' AND q.gmail_message_id IS NULL THEN 'delivery_unknown' ELSE q.status END,'recordedAt',coalesce(q.attempted_at,q.created_at)) FROM google_send_queue q WHERE ${PRIOR_CONTACT_MATCH} AND q.recipient IN (SELECT value FROM ${DRAFT_RECIPIENTS}) ORDER BY CASE q.status WHEN 'delivery_unknown' THEN 0 WHEN 'sending' THEN 1 WHEN 'queued' THEN 2 ELSE 3 END,coalesce(q.attempted_at,q.created_at) DESC LIMIT 1) END`;
+const ACTIVE_INPUT_ACCOUNT="EXISTS(SELECT 1 FROM google_accounts a WHERE a.owner_id=i.owner_id AND a.google_sub=i.google_sub AND a.profile_id=i.profile_id AND a.status='connected')";
 const ID=/^mop_[a-f0-9]{32}$/;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GAP_ID='__history_gap__';
@@ -88,10 +89,20 @@ function validContact(value){const found=extractEmails(value||'');return found.l
 const date=message=>Number(message?.dateTimestamp)||Date.parse(message?.date||'')||0;
 function visible(message){return message?.direction!=='sent'&&!(message?.labels||[]).some(label=>['SPAM','TRASH','DRAFT'].includes(label));}
 function content(message){return correspondenceReplyText(message?.plainBody||message?.snippet||'');}
-function links(message){
+function links(message,{legacy=false}={}){
  const found=Array.isArray(message?.links)?message.links.filter(link=>!link?.quoted).map(link=>typeof link==='string'?{url:link,label:''}:link):[];
  for(const url of (content(message).match(/https:\/\/[^\s<>"']+/g)||[]).slice(0,80))found.push({url:url.replace(/[),.;]+$/,''),label:''});
- const seen=new Set();return found.flatMap(link=>{const lead=buildMailPublicJobLead(link),url=safeURL(link?.url)||lead?.sourceURL;if(!url||seen.has(url))return [];seen.add(url);return [{url,label:text(link.label,300),...(lead?{publicJobLead:lead}:{})}];});
+ const byURL=new Map();
+ for(const link of found){
+  const label=text(legacy?link?.previousLabel??link?.label:link?.label,300);
+  const lead=buildMailPublicJobLead(legacy?{url:link?.url,label,sourceLabelKind:link?.sourceLabelKind}:link),url=safeURL(link?.url)||lead?.sourceURL;
+  if(!url)continue;
+  const previous=byURL.get(url);
+  // A generic button and its descriptive job-card title can have different
+  // tracking links for the same listing. Keep the title as discovery evidence.
+  if(!previous||!legacy&&!previous.publicJobLead&&(lead||!previous.label&&label))byURL.set(url,{url,label,...(lead?{publicJobLead:lead}:{})});
+ }
+ return [...byURL.values()];
 }
 function clinicName(message,label=''){
  const sources=[label,text(message.subject,500),text(message.from,500).split('<')[0],content(message)];
@@ -133,7 +144,7 @@ export async function extractMailOpportunityCandidates(message,{now=Date.now()}=
  }
  return candidates;
 }
-async function fingerprint(message){return hash([text(message.from,2000),text(message.replyTo,2000),text(message.subject,2000),content(message),links(message).map(link=>({url:link.url,label:link.label}))]);}
+async function fingerprint(message,{legacy=false}={}){return hash([text(message.from,2000),text(message.replyTo,2000),text(message.subject,2000),content(message),links(message,{legacy}).map(link=>({url:link.url,label:link.label}))]);}
 async function bankMatches(db,root,candidates,now){
  const domains=[...new Set(candidates.flatMap(c=>c.candidateHosts||[]))].filter(d=>d&&!/linkedin\.com$/.test(d)).slice(0,8),names=[...new Set(candidates.map(inferMailLeadEmployerName).filter(Boolean))].slice(0,3);
  // The proof adapter cannot use domain matches without a specific employer
@@ -270,14 +281,16 @@ function view(row,now=Date.now()){
 }
 export async function processMailOpportunityInputs(env,context,identity,options={}){
  const {owner,root}=scope(context);if(!env.GOOGLE_DB)fail('google_storage_required',503);if(!GMAIL.test(identity?.subject||''))fail('google_identity_required',403);
- const db=env.GOOGLE_DB,now=Number.isFinite(options.now)?options.now:Date.now();
- const input=await first(db,"UPDATE private_mail_opportunity_inputs SET status='processing',lease_until=?,updated_at=? WHERE rowid=(SELECT i.rowid FROM private_mail_opportunity_inputs i WHERE i.owner_id=? AND i.google_sub=? AND i.status IN ('queued','processing') AND i.lease_until<=? AND i.created_at>=coalesce((SELECT g.created_at FROM private_mail_opportunity_inputs g WHERE g.owner_id=i.owner_id AND g.google_sub=i.google_sub AND g.gmail_id='__history_gap__'),0) ORDER BY i.created_at,i.gmail_id LIMIT 1) AND lease_until<=? RETURNING *",now+300000,now,owner,identity.subject,now,now);
+ const db=env.GOOGLE_DB,now=Number.isFinite(options.now)?options.now:Date.now(),leaseUntil=now+INPUT_LEASE_MS;
+ const input=await first(db,`UPDATE private_mail_opportunity_inputs SET status='processing',lease_until=?,updated_at=? WHERE rowid=(SELECT i.rowid FROM private_mail_opportunity_inputs i WHERE i.owner_id=? AND i.google_sub=? AND i.status IN ('queued','processing') AND i.lease_until<=? AND i.created_at>=coalesce((SELECT g.created_at FROM private_mail_opportunity_inputs g WHERE g.owner_id=i.owner_id AND g.google_sub=i.google_sub AND g.gmail_id='__history_gap__'),0) AND ${ACTIVE_INPUT_ACCOUNT} ORDER BY i.created_at,i.gmail_id LIMIT 1) AND lease_until<=? RETURNING *`,leaseUntil,now,owner,identity.subject,now,now);
  if(!input)return {processed:0,more:false};
  try{
   const message=parse(input.payload_json),candidates=await extractMailOpportunityCandidates(message,{now}),selected=candidates.slice(input.candidate_offset,input.candidate_offset+MAX_CANDIDATES),matches=await bankMatches(db,root,selected,now),rows=[];
+  const sourceFingerprint=selected.length?await fingerprint(message):null;
+  const writingContext=options.writingContext||(selected.length?await options.writingContextProvider?.():null)||{};
   for(const raw of selected){
-   const candidate=applyBank(raw,matches,root,now),id='mop_'+(await hash([owner,identity.subject,candidate.key])).slice(0,32),draft=await prepareMailOpportunityDraft(candidate,options.writingContext||{},{now}),sourceFingerprint=await fingerprint(message),data={...candidate,messageFingerprint:sourceFingerprint,observedAt:input.created_at,sourceText:undefined};
-   rows.push([id,owner,root,'arash',identity.subject,candidate.gmailId,candidate.threadId,candidate.sourceUrl,candidate.title,candidate.clinicName,JSON.stringify(candidate.fit),JSON.stringify(data),JSON.stringify(draft),candidate.receivedAt||now,now,now,root,JSON.stringify(candidate.recipients||[candidate.recipient].filter(Boolean)),candidate.notificationEligible?1:0,owner,identity.subject,input.gmail_id,now+300000,input.created_at]);
+   const candidate=applyBank(raw,matches,root,now),id='mop_'+(await hash([owner,identity.subject,candidate.key])).slice(0,32),draft=await prepareMailOpportunityDraft(candidate,writingContext,{now}),data={...candidate,messageFingerprint:sourceFingerprint,messageFingerprintVersion:MESSAGE_FINGERPRINT_VERSION,observedAt:input.created_at,sourceText:undefined};
+   rows.push([id,owner,root,'arash',identity.subject,candidate.gmailId,candidate.threadId,candidate.sourceUrl,candidate.title,candidate.clinicName,JSON.stringify(candidate.fit),JSON.stringify(data),JSON.stringify(draft),candidate.receivedAt,now,now,root,JSON.stringify(candidate.recipients||[candidate.recipient].filter(Boolean)),candidate.notificationEligible?1:0,owner,identity.subject,input.gmail_id,leaseUntil,input.created_at]);
   }
   if(rows.length){
    const prefix='private_mail_opportunities.data_json';
@@ -286,13 +299,19 @@ export async function processMailOpportunityInputs(env,context,identity,options=
    const kept="json_object('recipient',json_extract("+prefix+",'$.recipient'),'recipients',json_extract("+prefix+",'$.recipients'),'contactBasis',json_extract("+prefix+",'$.contactBasis'),'clinicalFacts',json_extract("+prefix+",'$.clinicalFacts'),'clinicalFactBasis',json_extract("+prefix+",'$.clinicalFactBasis'),'clinicalSourceUrl',json_extract("+prefix+",'$.clinicalSourceUrl'),'research',json_extract("+prefix+",'$.research'),'researchStatus',json_extract("+prefix+",'$.researchStatus'),'researchReadAt',json_extract("+prefix+",'$.researchReadAt'),'applicationSourceVerified',json(CASE WHEN json_extract("+prefix+",'$.applicationSourceVerified')=1 THEN 'true' ELSE 'false' END),'publicationBasis',json_extract("+prefix+",'$.publicationBasis'),'canonicalApplicationURL',json_extract("+prefix+",'$.canonicalApplicationURL'))";
    const keptRestrictions="json_object('sourceReviewRequired',json(CASE WHEN coalesce(json_extract("+prefix+",'$.sourceReviewRequired'),0)=1 THEN 'true' ELSE 'false' END),'sourceRestrictions',json_extract("+prefix+",'$.sourceRestrictions'),'publicationClosed',json(CASE WHEN coalesce(json_extract("+prefix+",'$.publicationClosed'),0)=1 THEN 'true' ELSE 'false' END),'closesAt',json_extract("+prefix+",'$.closesAt'),'sourceUnavailable',json(CASE WHEN coalesce(json_extract("+prefix+",'$.sourceUnavailable'),0)=1 THEN 'true' ELSE 'false' END),'sourceUnavailableReason',json_extract("+prefix+",'$.sourceUnavailableReason'),'sourceUnavailableAt',json_extract("+prefix+",'$.sourceUnavailableAt'))";
    const merged="json_patch(CASE WHEN "+preserve+" THEN json_patch(excluded.data_json,"+kept+") ELSE excluded.data_json END,CASE WHEN "+restrictions+" THEN "+keptRestrictions+" ELSE '{}' END)";
-   const select="SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CASE WHEN EXISTS(SELECT 1 FROM mail_automation_suppressions WHERE owner_id=? AND email IN(SELECT value FROM json_each(?))) THEN 0 ELSE ? END FROM private_mail_opportunity_inputs i WHERE i.owner_id=? AND i.google_sub=? AND i.gmail_id=? AND i.status='processing' AND i.lease_until=? AND i.created_at=?";
-   await run(db,'INSERT INTO private_mail_opportunities(id,owner_id,root_owner_id,profile_id,google_sub,gmail_id,thread_id,source_url,title,clinic_name,fit_json,data_json,draft_json,received_at,created_at,updated_at,notification_eligible) '+rows.map(()=>select).join(' UNION ALL ')+" ON CONFLICT(id) DO UPDATE SET gmail_id=excluded.gmail_id,thread_id=excluded.thread_id,source_url=excluded.source_url,title=excluded.title,clinic_name=CASE WHEN "+preserve+" THEN private_mail_opportunities.clinic_name ELSE excluded.clinic_name END,fit_json=CASE WHEN "+preserve+" OR "+restrictions+" THEN private_mail_opportunities.fit_json ELSE excluded.fit_json END,data_json="+merged+",draft_json=CASE WHEN "+restrictions+" THEN json_set(excluded.draft_json,'$.status','needs_source_review','$.readyForReview',json('false'),'$.missing',json_array('source_restrictions_require_review')) WHEN "+preserve+" THEN private_mail_opportunities.draft_json ELSE excluded.draft_json END,received_at=max(private_mail_opportunities.received_at,excluded.received_at),updated_at=excluded.updated_at,notification_eligible=CASE WHEN private_mail_opportunities.status IN ('source_removed','dismissed') OR "+restrictions+" OR "+preserve+" AND json_extract(private_mail_opportunities.draft_json,'$.outreachMode')='general_enquiry' THEN 0 ELSE excluded.notification_eligible END WHERE coalesce(json_extract(excluded.data_json,'$.observedAt'),0)>=coalesce(json_extract(private_mail_opportunities.data_json,'$.observedAt'),0)",...rows.flat());
+   const select=`SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CASE WHEN EXISTS(SELECT 1 FROM mail_automation_suppressions WHERE owner_id=? AND email IN(SELECT value FROM json_each(?))) THEN 0 ELSE ? END FROM private_mail_opportunity_inputs i WHERE i.owner_id=? AND i.google_sub=? AND i.gmail_id=? AND i.status='processing' AND i.lease_until=? AND i.created_at=? AND ${ACTIVE_INPUT_ACCOUNT}`;
+   // Archive pages can arrive after history. Keep Gmail provenance and its
+   // received date together instead of lending an old alert a recent date.
+   await run(db,'INSERT INTO private_mail_opportunities(id,owner_id,root_owner_id,profile_id,google_sub,gmail_id,thread_id,source_url,title,clinic_name,fit_json,data_json,draft_json,received_at,created_at,updated_at,notification_eligible) '+rows.map(()=>select).join(' UNION ALL ')+" ON CONFLICT(id) DO UPDATE SET gmail_id=excluded.gmail_id,thread_id=excluded.thread_id,source_url=excluded.source_url,title=excluded.title,clinic_name=CASE WHEN "+preserve+" THEN private_mail_opportunities.clinic_name ELSE excluded.clinic_name END,fit_json=CASE WHEN "+preserve+" OR "+restrictions+" THEN private_mail_opportunities.fit_json ELSE excluded.fit_json END,data_json="+merged+",draft_json=CASE WHEN "+restrictions+" THEN json_set(excluded.draft_json,'$.status','needs_source_review','$.readyForReview',json('false'),'$.missing',json_array('source_restrictions_require_review')) WHEN "+preserve+" THEN private_mail_opportunities.draft_json ELSE excluded.draft_json END,received_at=excluded.received_at,updated_at=excluded.updated_at,notification_eligible=CASE WHEN private_mail_opportunities.status IN ('source_removed','dismissed') OR "+restrictions+" OR "+preserve+" AND json_extract(private_mail_opportunities.draft_json,'$.outreachMode')='general_enquiry' THEN 0 ELSE excluded.notification_eligible END WHERE coalesce(json_extract(excluded.data_json,'$.observedAt'),0)>=coalesce(json_extract(private_mail_opportunities.data_json,'$.observedAt'),0) AND excluded.received_at>=coalesce(json_extract(private_mail_opportunities.data_json,'$.receivedAt'),private_mail_opportunities.received_at)",...rows.flat());
   }
   const offset=input.candidate_offset+selected.length,complete=offset>=candidates.length;
-  await run(db,"UPDATE private_mail_opportunity_inputs SET candidate_offset=?,status=?,payload_json=CASE WHEN ? THEN '{}' ELSE payload_json END,lease_until=0,updated_at=? WHERE owner_id=? AND google_sub=? AND gmail_id=? AND lease_until=?",offset,complete?'completed':'queued',complete?1:0,now,owner,identity.subject,input.gmail_id,now+300000);
-  return {processed:rows.length,more:true,completedInput:complete};
- }catch(error){await run(db,"UPDATE private_mail_opportunity_inputs SET status='queued',lease_until=0,updated_at=? WHERE owner_id=? AND google_sub=? AND gmail_id=? AND lease_until=?",now,owner,identity.subject,input.gmail_id,now+300000);throw error;}
+  const finalized=await run(db,`UPDATE private_mail_opportunity_inputs AS i SET candidate_offset=?,status=?,payload_json=CASE WHEN ? THEN '{}' ELSE payload_json END,lease_until=0,updated_at=? WHERE owner_id=? AND google_sub=? AND gmail_id=? AND lease_until=? AND ${ACTIVE_INPUT_ACCOUNT}`,offset,complete?'completed':'queued',complete?1:0,now,owner,identity.subject,input.gmail_id,leaseUntil);
+  return {processed:finalized.meta?.changes?rows.length:0,more:true,completedInput:complete&&Boolean(finalized.meta?.changes)};
+ }catch(error){
+  // Keep the claim's expiry as the next retry after a transient or item-specific error.
+  await run(db,"UPDATE private_mail_opportunity_inputs SET status='queued',updated_at=? WHERE owner_id=? AND google_sub=? AND gmail_id=? AND lease_until=?",now,owner,identity.subject,input.gmail_id,leaseUntil);
+  throw error;
+ }
 }
 export async function ingestMailOpportunities(env,context,messages,identity,options={}){
  const {owner,root}=scope(context);if(!env.GOOGLE_DB)fail('google_storage_required',503);if(!GMAIL.test(identity?.subject||'')||!Array.isArray(messages)||messages.length>MAX_INPUTS)fail('invalid_mail_opportunity_batch');
@@ -301,8 +320,9 @@ export async function ingestMailOpportunities(env,context,messages,identity,opti
  const valid=messages.filter(message=>GMAIL.test(message?.id||'')&&message.id!==GAP_ID&&isMailOpportunityMessage(message));
  // D1's compound-SELECT limit is lower than native SQLite's. One SELECT over
  // a bounded JSON batch preserves every input without adding per-message SQL.
- if(valid.length)await run(env.GOOGLE_DB,"INSERT INTO private_mail_opportunity_inputs(owner_id,root_owner_id,profile_id,google_sub,gmail_id,payload_json,created_at,updated_at) SELECT ?,?,'arash',?,json_extract(j.value,'$.id'),j.value,?,? FROM json_each(?) j WHERE ?>=coalesce((SELECT created_at FROM private_mail_opportunity_inputs WHERE owner_id=? AND google_sub=? AND gmail_id='__history_gap__'),0) ON CONFLICT(owner_id,google_sub,gmail_id) DO UPDATE SET payload_json=excluded.payload_json,status='queued',candidate_offset=0,lease_until=0,created_at=excluded.created_at,updated_at=excluded.updated_at WHERE private_mail_opportunity_inputs.status<>'source_removed' AND excluded.created_at>private_mail_opportunity_inputs.created_at",owner,root,identity.subject,observedAt,now,JSON.stringify(valid),observedAt,owner,identity.subject);
+ if(valid.length)await run(env.GOOGLE_DB,"INSERT INTO private_mail_opportunity_inputs(owner_id,root_owner_id,profile_id,google_sub,gmail_id,payload_json,created_at,updated_at) SELECT ?,?,'arash',?,json_extract(j.value,'$.id'),j.value,?,? FROM json_each(?) j WHERE ?>=coalesce((SELECT created_at FROM private_mail_opportunity_inputs WHERE owner_id=? AND google_sub=? AND gmail_id='__history_gap__'),0) ON CONFLICT(owner_id,google_sub,gmail_id) DO UPDATE SET payload_json=excluded.payload_json,status='queued',candidate_offset=0,lease_until=CASE WHEN private_mail_opportunity_inputs.status='queued' AND private_mail_opportunity_inputs.payload_json=excluded.payload_json THEN private_mail_opportunity_inputs.lease_until ELSE 0 END,created_at=excluded.created_at,updated_at=excluded.updated_at WHERE private_mail_opportunity_inputs.status<>'source_removed' AND excluded.created_at>private_mail_opportunity_inputs.created_at",owner,root,identity.subject,observedAt,now,JSON.stringify(valid),observedAt,owner,identity.subject);
  if(hidden.length)return {queued:valid.length,processed:0,more:true,deferred:'label_invalidation'};
+ if(options.deferProcessing)return {queued:valid.length,processed:0};
  const processed=await processMailOpportunityInputs(env,context,identity,options);return {queued:valid.length,...processed};
 }
 export async function invalidateMailOpportunities(env,context,ids,identity){
@@ -373,7 +393,8 @@ export async function getOwnedMailOpportunityContext(env,userId,selection,fetche
  const recovery={env,owner:userId,access,accessProvider,refreshed:false};let message;try{message=normalizeMessage(await readGoogleMailJson(fetcher,access.accessToken,'messages/'+encodeURIComponent(row.gmail_id)+'?format=full',recovery));}catch(error){if(error.code==='gmail_not_found')fail('mail_opportunity_source_removed',409);throw error;}if(recovery.access.email?.toLowerCase()!==access.email?.toLowerCase())fail('connection_changed',409);
  if(message.bodyTruncated||message.linksTruncated)fail('mail_opportunity_source_incomplete',409);
  const currentReply=correspondenceReason(message.subject);if(currentReply)fail(currentReply,409);
- if(message.id!==row.gmail_id||!visible(message)||await fingerprint(message)!==data.messageFingerprint)fail('mail_opportunity_source_changed',409);
+ // Persisted reviews and schedules may still bind the first-anchor fingerprint.
+ if(message.id!==row.gmail_id||!visible(message)||await fingerprint(message,{legacy:data.messageFingerprintVersion!==MESSAGE_FINGERPRINT_VERSION})!==data.messageFingerprint)fail('mail_opportunity_source_changed',409);
  if(/^source_published_/.test(data.contactBasis?.kind||'')){
   const at=typeof data.contactBasis.readAt==='number'?data.contactBasis.readAt:Date.parse(data.contactBasis.readAt||'');
   if(!safeURL(data.contactBasis.sourceUrl)||!Number.isFinite(at)||at>Date.now()+60000||Date.now()-at>7*DAY)fail('mail_opportunity_contact_requires_refresh',409);
@@ -394,8 +415,9 @@ export async function handleMailOpportunitiesRequest(request,env,context){
   if(!env.GOOGLE_DB)fail('google_storage_required',503);const {owner,account}=await ownedAccount(env,context);if(url.searchParams.has('profile')&&url.searchParams.get('profile')!=='arash')fail('profile_access_denied',403);if(request.method!=='GET'&&request.headers.has('Origin')&&request.headers.get('Origin')!==url.origin)fail('origin_rejected',403);
   const id=match[1],action=match[2];
   if(request.method==='GET'&&!id){
-   const limit=Number(url.searchParams.get('limit')||25),offset=Number(url.searchParams.get('offset')||0),sort=url.searchParams.get('sort')||'ready',bucket=url.searchParams.get('bucket')||'ready';
+   const limit=Number(url.searchParams.get('limit')||25),offset=Number(url.searchParams.get('offset')||0),sort=url.searchParams.get('sort')||'ready',bucket=url.searchParams.get('bucket')||'ready',source=url.searchParams.get('source')||'all';
    if(!Number.isInteger(limit)||limit<1||limit>50||!Number.isInteger(offset)||offset<0||offset>10000)fail('invalid_pagination');if(!['relevant','ready','newest'].includes(sort))fail('invalid_sort');if(!['ready','general','research'].includes(bucket))fail('invalid_mail_opportunity_bucket');
+   if(!['all','linkedin','gmail'].includes(source))fail('invalid_mail_opportunity_source');
    const now=Date.now(),active=`received_at<=${now+60000} AND coalesce(julianday(json_extract(data_json,'$.closesAt'))>julianday('now'),1)=1
     AND coalesce(json_extract(data_json,'$.sourceReviewRequired'),0)=0 AND coalesce(json_extract(data_json,'$.publicationClosed'),0)=0 AND coalesce(json_array_length(json_extract(data_json,'$.sourceRestrictions')),0)=0
     AND coalesce(json_extract(data_json,'$.sourceIncomplete'),0)=0 AND coalesce(json_extract(data_json,'$.historyGap'),0)=0 AND coalesce(json_extract(data_json,'$.fit.level1'),'')!='restricted' AND coalesce(json_extract(data_json,'$.fit.sponsorship'),'')!='restricted' AND coalesce(json_extract(data_json,'$.fit.registration'),'')!='restricted'
@@ -430,12 +452,17 @@ export async function handleMailOpportunitiesRequest(request,env,context){
    const generalOrder=`CASE WHEN ${freshProof} AND coalesce(json_extract(data_json,'$.sourceUnavailable'),0)=0 THEN 0 ELSE 1 END,`;
    const order=(bucket==='general'?generalOrder:bucket==='research'&&sort==='ready'?`CASE WHEN ${readyWhere} THEN 0 ELSE 1 END,`:'')+(rank?rank+',':'')+'received_at DESC,id';
    const where=bucket==='general'?generalWhere:bucket==='ready'?readyWhere:'1=1';
+   const sourceKind="coalesce(json_extract(data_json,'$.sourceKind'),'job_notice')";
+   const sourceMatch={all:'1',linkedin:sourceKind+"='linkedin_alert'",gmail:sourceKind+"<>'linkedin_alert'"}[source];
    // Eligibility is applied before OFFSET. Exact source evidence is also
    // checked on the returned rows before exposing a drafting action.
-   const rows=await all(env.GOOGLE_DB,`SELECT o.*,${bucket==='ready'?'NULL':LAST_RESEARCH} AS last_research_at,${bucket==='research'?PRIOR_CONTACT:'NULL'} AS prior_contact ${scope} AND (${where}) ORDER BY ${order} LIMIT ? OFFSET ?`,owner,account.google_sub,limit+1,offset);
-   const counts=await first(env.GOOGLE_DB,`WITH states AS MATERIALIZED (SELECT read_at,(${readyWhere}) AS ready ${scope}) SELECT count(*) AS allCount,sum(ready) AS total,sum(ready AND read_at IS NULL) AS unread FROM states`,owner,account.google_sub);
-   const total=bucket==='general'?(await first(env.GOOGLE_DB,`SELECT count(*) AS total ${scope} AND (${generalWhere})`,owner,account.google_sub))?.total:bucket==='research'?counts?.allCount:counts?.total;
-   return json({items:rows.slice(0,limit).map(row=>view(row,now)).filter(item=>bucket==='research'||item.bucket===bucket),bucket,sort,more:rows.length>limit,nextOffset:rows.length>limit?offset+limit:null,unreadCount:Number(counts?.unread)||0,total:Number(total)||0,allCount:Number(counts?.allCount)||0,private:true,automaticSending:false});
+   const rows=await all(env.GOOGLE_DB,`SELECT o.*,${bucket==='ready'?'NULL':LAST_RESEARCH} AS last_research_at,${bucket==='research'?PRIOR_CONTACT:'NULL'} AS prior_contact ${scope} AND (${where}) AND (${sourceMatch}) ORDER BY ${order} LIMIT ? OFFSET ?`,owner,account.google_sub,limit+1,offset);
+   const counts=await first(env.GOOGLE_DB,`WITH states AS MATERIALIZED (SELECT read_at,(${readyWhere}) AS ready,(${sourceMatch}) AS selected_source ${scope})
+    SELECT count(*) AS allCount,sum(ready) AS total,sum(ready AND read_at IS NULL) AS unread,sum(selected_source) AS matchingAll,sum(ready AND selected_source) AS matchingReady FROM states`,owner,account.google_sub);
+   const generalCounts=bucket==='general'?await first(env.GOOGLE_DB,`SELECT count(*) AS total,sum(${sourceMatch}) AS matching ${scope} AND (${generalWhere})`,owner,account.google_sub):null;
+   const total=bucket==='general'?generalCounts?.total:bucket==='research'?counts?.allCount:counts?.total;
+   const totalMatching=bucket==='general'?generalCounts?.matching:bucket==='research'?counts?.matchingAll:counts?.matchingReady;
+   return json({items:rows.slice(0,limit).map(row=>view(row,now)).filter(item=>bucket==='research'||item.bucket===bucket),bucket,sort,source,more:rows.length>limit,nextOffset:rows.length>limit?offset+limit:null,unreadCount:Number(counts?.unread)||0,total:Number(total)||0,totalMatching:Number(totalMatching)||0,allCount:Number(counts?.allCount)||0,private:true,automaticSending:false});
   }
   if(request.method==='GET'&&id&&!action){
    const row=await first(env.GOOGLE_DB,`SELECT o.*,${LAST_RESEARCH} AS last_research_at,${PRIOR_CONTACT} AS prior_contact FROM private_mail_opportunities o WHERE id=? AND owner_id=? AND google_sub=?`,id,owner,account.google_sub);if(!row)fail('mail_opportunity_not_found',404);

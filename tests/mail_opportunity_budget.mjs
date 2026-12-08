@@ -89,7 +89,7 @@ for(const lane of ['archive','history_with_deletions','mixed_history','mixed_vis
  }
  f.db.prepare('UPDATE google_accounts SET expires_at=0 WHERE owner_id=?').run(owner);f.state.rejectNextGmail=true;f.reset();
  const result=await runCorrespondenceMailCycle(f.env,{now,fetcher:f.fetcher});
- assert.equal(result.correspondence.status,'connected',JSON.stringify(result));assert(f.counts.writing>0);assert(f.counts.membership>0);assert.equal(f.counts.tokens,2);assert.equal(f.counts.sends,0);
+ assert.equal(result.correspondence.status,'connected',JSON.stringify(result));assert.equal(f.counts.writing,lane==='mixed_history'?0:1);assert(f.counts.membership>0);assert.equal(f.counts.tokens,2);assert.equal(f.counts.sends,0);
  assert(f.db.prepare('SELECT count(*) n FROM private_mail_opportunity_inputs').get().n>0);assert.equal(f.db.prepare('SELECT count(*) n FROM clinic_correspondence_stops').get().n,1);
  assert(f.counts.queries<=50,JSON.stringify(f.counts));assert(f.counts.queries+f.counts.http<=50,JSON.stringify(f.counts));
  if(lane==='mixed_history'){

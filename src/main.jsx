@@ -180,6 +180,13 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
   const [replyContext, setReplyContext] = useState(null);
   const [followUpContext, setFollowUpContext] = useState(null);
   const [mailOpportunityFocus,setMailOpportunityFocus]=useState(()=>readMailOpportunityDeepLink(globalThis.location?.href));
+  const [linkedInMailShortcut,setLinkedInMailShortcut]=useState(false);
+  const openLinkedInMailLeads=()=>{
+    setMailOpportunityFocus({id:null,mailbox:"primary"});
+    setLinkedInMailShortcut(true);
+    setTab("mail");
+  };
+  useEffect(()=>{if(tab!=="mail")setLinkedInMailShortcut(false);},[tab]);
   const [mailNotificationState,setMailNotificationState]=useState({scope:null,counts:{}});
   const mailNotificationScope=JSON.stringify([workspaceOwnerId||'',person,googleConnection.state.email||'',secondaryGoogleConnection.state.email||'']);
   const mailNotificationCount=mailNotificationState.scope===mailNotificationScope?Object.values(mailNotificationState.counts).reduce((sum,value)=>sum+(Number(value)||0),0):0;
@@ -551,7 +558,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
           )}
           {tab === "overview" && arash && <ArashHome onNavigate={setTab} online={online} googleMailboxes={[["primary",googleConnection.state],["secondary",secondaryGoogleConnection.state]]} leadCount={clinics.length} draftCount={drafts.length} hasCV={!!profile?.cvText}/>}
           {tab === "overview" && !arash && <AmirHome onNavigate={setTab}/>}
-          {tab === "opportunities" && <JobOpportunitiesPanel key={person} workspaceOwnerId={workspaceOwnerId} person={person} notify={notify} onOpenSettings={()=>setTab("settings")} />}
+          {tab === "opportunities" && <JobOpportunitiesPanel key={person} workspaceOwnerId={workspaceOwnerId} person={person} notify={notify} onOpenSettings={()=>setTab("settings")} onLinkedInLeads={arash&&cloud?openLinkedInMailLeads:undefined}/>}
           {tab === "opportunities" && (
             <WorkspaceFold title="بانک مراکز و انتخاب مخاطب" hint="سرنخ‌های تماس واردشده؛ مستقل از آگهی‌های شغلی" tone="amber"><section className="panel opportunities">
               <div className="section-head">
@@ -769,7 +776,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
             </section></WorkspaceFold>
           )}
           {tab === "mail" && (
-            <>{arash&&<MailOpportunities person={person} ownerId={workspaceOwnerId} connection={googleConnection} secondaryConnection={secondaryGoogleConnection} cloud={cloud} focus={mailOpportunityFocus} onSettings={()=>setTab("settings")} notify={notify} onUnreadCount={reportMailUnread}/>}{!arash&&mailOpportunityFocus.id&&<p className="notice">{interfaceLanguage==='en'?'This private opportunity link is unavailable in this workspace. Sign in to its owner’s account.':'این پیوند خصوصی در این فضای کاری در دسترس نیست. با حساب مالک آن وارد شوید.'}</p>}<ClinicCorrespondence person={person} ownerId={workspaceOwnerId} connection={googleConnection} secondaryConnection={secondaryGoogleConnection} cloud={cloud} onSettings={()=>setTab("settings")} notify={notify} onReply={message=>{
+            <>{arash&&<MailOpportunities person={person} ownerId={workspaceOwnerId} connection={googleConnection} secondaryConnection={secondaryGoogleConnection} cloud={cloud} focus={mailOpportunityFocus} startWithLinkedInLeads={linkedInMailShortcut} onSettings={()=>setTab("settings")} notify={notify} onUnreadCount={reportMailUnread}/>}{!arash&&mailOpportunityFocus.id&&<p className="notice">{interfaceLanguage==='en'?'This private opportunity link is unavailable in this workspace. Sign in to its owner’s account.':'این پیوند خصوصی در این فضای کاری در دسترس نیست. با حساب مالک آن وارد شوید.'}</p>}<ClinicCorrespondence person={person} ownerId={workspaceOwnerId} connection={googleConnection} secondaryConnection={secondaryGoogleConnection} cloud={cloud} onSettings={()=>setTab("settings")} notify={notify} onReply={message=>{
               setSelected([]);setFollowUpContext(null);
               const mailbox=message.mailbox === "secondary" ? "secondary" : "primary";
               setComposeMailbox(mailbox);if(mailbox === "secondary")secondaryGoogleConnection.refresh();
@@ -976,7 +983,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
             ))}
           {tab === "funding" && person === "amir" && <ResearchFundingPanel key={person} person={person} notify={notify}/>}
           {tab === "team" && <TeamBoard key={person} person={person} notify={notify}/>}
-          {tab === "linkedin" && <LinkedInWorkspace person={person} notify={notify}/> }
+          {tab === "linkedin" && <LinkedInWorkspace person={person} notify={notify} onLinkedInLeads={arash&&cloud?openLinkedInMailLeads:undefined}/> }
           {tab === "cv" && <ExtractedEvidence person={person} section="development" country="AU"/>}
           {tab === "roadmap" && <><RoadmapPanel key={person+":pathways"} person={person} category="pathways" notify={notify} cloud={cloud} /><ExtractedEvidence person={person} section="pathway" country="AU"/>{person==="amir"&&<ExtractedEvidence person={person} section="pathway" country="IT"/>}</>}
           {tab === "study" && person === "amir" && <><RoadmapPanel key={person+":study"} person={person} category="study" notify={notify} cloud={cloud} /><ExtractedEvidence person={person} section="study" country="IT"/><ExtractedEvidence person={person} section="study" country="AU"/></>}

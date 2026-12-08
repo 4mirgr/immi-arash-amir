@@ -134,6 +134,37 @@ test('duplicate LinkedIn job alerts do not create repeated opportunities; send a
  const f=fixture(),make=id=>{const m=message(id);m.links=[{url:'https://www.linkedin.com/jobs/view/12345?trk='+id,label:'General Practitioner — Harbour Medical Centre'}];return m;};
  await ingestMailOpportunities(f.env,f.primary,[make('one')],f.identity,{writingContext:writing});await ingestMailOpportunities(f.env,f.primary,[make('two')],f.identity,{writingContext:writing});assert.equal(f.db.prepare('SELECT count(*) n FROM private_mail_opportunities').get().n,1);
 });
+test('later archive observations cannot replace a more recently received LinkedIn alert or advance it with an undated message',async()=>{
+ const f=fixture(),make=(id,receivedAt)=>{const m=message(id,{from:'jobs@linkedin.com',subject:'General Practitioner jobs in Australia',raw:{internalDate:String(receivedAt)}});m.links=[{url:'https://www.linkedin.com/jobs/view/12345/?trk='+id,label:'General Practitioner — Harbour Medical Centre'}];return m;};
+ const ingest=(id,date,observedAt)=>ingestMailOpportunities(f.env,f.primary,[make(id,date)],{...f.identity,observedAt},{now:observedAt,writingContext:writing});
+ await ingest('new-current-alert',now-60000,now);
+ for(const [id,date,observedAt] of [['old-archive-alert',now-30*86400000,now+1],['undated-archive-alert',0,now+2]])await ingest(id,date,observedAt);
+ const row=f.db.prepare('SELECT * FROM private_mail_opportunities').get(),data=JSON.parse(row.data_json);
+ assert.equal(row.gmail_id,'new-current-alert');assert.equal(row.thread_id,'thread-new-current-alert');assert.equal(row.received_at,now-60000);
+ assert.equal(data.gmailId,row.gmail_id);assert.equal(data.receivedAt,row.received_at);assert.equal(row.notification_eligible,1);
+ assert.deepEqual(f.db.prepare('SELECT DISTINCT status FROM private_mail_opportunity_inputs').all().map(row=>row.status),['completed']);
+});
+test('an input that failed to write waits before retry so the next healthy lead is processed',async()=>{
+ const f=fixture(),broken=message('a-broken'),healthy=message('b-healthy',{body:'A GP position is available in Australia. Coast Medical Centre offers preventive care. https://coast.example.invalid/careers/gp'}),prepare=f.env.GOOGLE_DB.prepare.bind(f.env.GOOGLE_DB);
+ f.env.GOOGLE_DB.prepare=sql=>{const statement=prepare(sql);if(!sql.startsWith('INSERT INTO private_mail_opportunities('))return statement;const bind=statement.bind.bind(statement);statement.bind=(...values)=>{const bound=bind(...values);if(values.includes(broken.id))bound.run=async()=>{throw new Error('Temporary candidate write failure');};return bound;};return statement;};
+ await assert.rejects(ingestMailOpportunities(f.env,f.primary,[broken,healthy],{...f.identity,observedAt:now},{now,writingContext:writing}),/mail_opportunity_finding_write_failed/);
+ const next=await processMailOpportunityInputs(f.env,f.primary,f.identity,{now:now+60000,writingContext:writing});
+ assert.equal(next.processed,1);
+ assert.equal(f.db.prepare('SELECT gmail_id FROM private_mail_opportunities').get().gmail_id,healthy.id);
+ f.env.GOOGLE_DB.prepare=prepare;
+ const retried=await processMailOpportunityInputs(f.env,f.primary,f.identity,{now:now+300000,writingContext:writing});
+ assert.equal(retried.processed,1);assert.equal(f.db.prepare('SELECT count(*) n FROM private_mail_opportunities').get().n,2);
+});
+test('a Gmail account replacement during draft preparation leaves old-mail inputs private and stops the finding write',async()=>{
+ const f=fixture(),m=message('previous-google-subject');
+ await ingestMailOpportunities(f.env,f.primary,[m],f.identity,{now,deferProcessing:true});
+ await processMailOpportunityInputs(f.env,f.primary,f.identity,{now,writingContextProvider:async()=>{
+  f.db.prepare('UPDATE google_accounts SET google_sub=? WHERE owner_id=?').run('replacement-subject',owner);return writing;
+ }});
+ assert.equal(f.db.prepare('SELECT count(*) n FROM private_mail_opportunities').get().n,0);
+ const again=await processMailOpportunityInputs(f.env,f.primary,f.identity,{now:now+300001,writingContextProvider:async()=>assert.fail('Previously linked mailbox should no longer prepare work')});
+ assert.equal(again.processed,0);assert.notEqual(f.db.prepare('SELECT status FROM private_mail_opportunity_inputs').get().status,'completed');
+});
 test('do-not-contact suppression prevents notification eligibility; explicitly restricted sponsorship does not become a strong fit',async()=>{
  const f=fixture();f.db.prepare('INSERT INTO mail_automation_suppressions VALUES(?,?,?,?)').run(owner,'careers@harbour.example.invalid','owner_requested','2026-01-01');await ingestMailOpportunities(f.env,f.primary,[message('stopped')],f.identity,{writingContext:writing});assert.equal(f.db.prepare('SELECT notification_eligible FROM private_mail_opportunities').get().notification_eligible,0);
  const restricted=message('restricted',{body:'A General Practitioner job is available in Australia. Harbour Medical Centre provides chronic disease care. Visa sponsorship is not available.'});const candidate=(await extractMailOpportunityCandidates(restricted))[0];assert.equal(candidate.fit.sponsorship,'restricted');assert.equal(candidate.notificationEligible,false);
@@ -153,6 +184,37 @@ test('reading and preparation endpoints enforce exact owner, current Google subj
  assert.equal((await call(f.other,'/'+id)).status,404);assert.equal((await call(f.secondary,'/'+id)).status,404);assert.equal((await call(f.primary,'?profile=amir')).status,403);assert.equal((await call(f.primary,'/'+id+'/read',{}, {Origin:'https://other.example'})).status,403);assert.equal((await call(f.primary,'/'+id+'/read',{})).status,200);const result=await(await call(f.primary,'/'+id)).json();assert.equal(result.unread,false);assert.equal(result.status,'reviewed');
  f.db.prepare('UPDATE google_accounts SET google_sub=? WHERE owner_id=?').run('replacement',owner);assert.equal((await call(f.primary,'/'+id)).status,404);
 });
+test('LinkedIn and other Gmail sources are filtered before pagination, with mailbox-scoped counts and global badges',async()=>{
+ const f=fixture(),create=(id,link,receivedAt,linkedIn=false)=>{
+  const m=message(id,{...(linkedIn?{from:'jobs@linkedin.com'}:{}),subject:'General Practitioner jobs in Australia',body:'Harbour Medical Centre has a General Practitioner vacancy in Australia. '+link,raw:{internalDate:String(receivedAt)}});
+  m.links=[{url:link,label:'General Practitioner — Harbour Medical Centre'}];return m;
+ };
+ const batch=[
+  create('latest-gmail','https://harbour.example.org/careers/latest',now-60000),
+  create('older-linkedin','https://www.linkedin.com/jobs/view/12345/',now-120000,true),
+  create('oldest-linkedin','https://www.linkedin.com/jobs/view/78901/',now-180000,true),
+  create('mail-legacy','https://harbour.example.org/careers/older',now-240000),
+ ];
+ await ingestMailOpportunities(f.env,f.primary,batch,f.identity,{now,writingContext:writing});
+ for(let index=0;index<3;index++)await processMailOpportunityInputs(f.env,f.primary,f.identity,{now:now+index+1,writingContext:writing});
+ await ingestMailOpportunities(f.env,f.secondary,[batch[1]],{...f.identity,subject:'sub2'},{now,writingContext:writing});
+ for(const row of f.db.prepare("SELECT id,gmail_id FROM private_mail_opportunities WHERE owner_id=? AND gmail_id IN ('latest-gmail','older-linkedin')").all(owner))await seedVerifiedMailOpportunity(f.db,row.id,writing,{now,recipients:['careers@harbour.example.org']});
+ f.db.prepare("UPDATE private_mail_opportunities SET data_json=json_remove(data_json,'$.sourceKind') WHERE gmail_id='mail-legacy'").run();
+ const get=(query,context=f.primary)=>handleMailOpportunitiesRequest(new Request('https://workspace.example/api/google/mail-opportunities?sort=newest&limit=1&'+query),f.env,context);
+ const first=await (await get('bucket=research&source=linkedin')).json();
+ assert.equal(first.source,'linkedin');assert.equal(first.totalMatching,2);assert.equal(first.total,4);assert.equal(first.allCount,4);assert.equal(first.unreadCount,2);assert.equal(first.items[0].provenance.gmailId,'older-linkedin');assert.equal(first.more,true);assert.equal(first.nextOffset,1);
+ const second=await (await get('bucket=research&source=linkedin&offset=1')).json();
+ assert.equal(second.items[0].provenance.gmailId,'oldest-linkedin');assert.equal(second.more,false);
+ const otherMail=await (await get('bucket=research&source=gmail&offset=1')).json();
+ assert.equal(otherMail.totalMatching,2);assert.equal(otherMail.items[0].provenance.gmailId,'mail-legacy');
+ const ready=await (await get('bucket=ready&source=linkedin')).json();
+ assert.equal(ready.totalMatching,1);assert.equal(ready.total,2);assert.equal(ready.unreadCount,2);assert.equal(ready.items[0].provenance.gmailId,'older-linkedin');assert.equal(ready.more,false);
+ const linkedSecondary=await (await get('bucket=research&source=linkedin',f.secondary)).json();
+ assert.equal(linkedSecondary.totalMatching,1);assert.equal(linkedSecondary.unreadCount,0);
+ const all=await (await get('bucket=research')).json();
+ assert.equal(all.source,'all');assert.equal(all.totalMatching,4);assert.equal(all.items[0].provenance.gmailId,'latest-gmail');
+ const invalid=await get('source=not-a-provider');assert.equal(invalid.status,400);assert.equal((await invalid.json()).error,'invalid_mail_opportunity_source');
+});
 test('deleted, trashed or history-gap sources stop proposed sending and are not silently re-opened',async()=>{
  const f=fixture(),m=message('deletion');await ingestMailOpportunities(f.env,f.primary,[m],f.identity,{writingContext:writing});await ingestMailOpportunities(f.env,f.primary,[{...m,labels:['TRASH']}],f.identity,{writingContext:writing});assert.equal(f.db.prepare('SELECT status FROM private_mail_opportunities').get().status,'source_removed');
  await ingestMailOpportunities(f.env,f.primary,[message('other-source',{body:'A GP position is available in Australia. Harbour Medical Centre provides chronic disease management and wound care. Please send your CV to careers@harbour.example.invalid. https://harbour.example.invalid/careers/another-gp'})],f.identity,{writingContext:writing});await invalidateMailOpportunityHistory(f.env,f.primary,f.identity);const source=f.db.prepare("SELECT * FROM private_mail_opportunities WHERE status='suggested'").get();assert.equal(JSON.parse(source.data_json).historyGap,1);assert.equal(JSON.parse(source.draft_json).readyForReview,false);assert.equal(f.db.prepare("SELECT status FROM private_mail_opportunity_inputs WHERE gmail_id='__history_gap__'").get().status,'source_removed');
@@ -165,6 +227,24 @@ test('transport context rechecks owned Gmail source, recipient, body and CV; a c
  await assert.rejects(()=>getOwnedMailOpportunityContext(f.env,owner,{id},async()=>Response.json({...raw,labelIds:['TRASH']}),access),/mail_opportunity_source_changed/);
  await assert.rejects(()=>getOwnedMailOpportunityContext(f.env,owner,{id},async()=>Response.json({}, {status:404}),access),/mail_opportunity_source_removed/);
  const changed=rawMessage('sourcecheck',{body:'A different GP job message in Australia.'});await assert.rejects(()=>getOwnedMailOpportunityContext(f.env,owner,{id},async()=>Response.json(changed),access),/mail_opportunity_source_changed/);
+});
+test('existing reviewed Gmail messages keep their original fingerprint when job anchor selection improves',async()=>{
+ const f=fixture(),raw=rawMessage('legacy-digest',{from:'LinkedIn <jobs@linkedin.com>',subject:'General Practitioner vacancies in Australia'});
+ raw.payload.mimeType='text/html';
+ raw.payload.body.data=Buffer.from('<p>General Practitioner vacancies in Australia.</p><p><a href="https://www.linkedin.com/jobs/view/12345/">View job</a><a href="https://www.linkedin.com/jobs/view/12345/">General Practitioner — Harbour Medical Centre</a></p><p><a href="https://www.linkedin.com/jobs/view/56789/">General Practitioner — Coast Medical Centre</a></p>').toString('base64url');
+ const normalized=normalizeMessage(raw);
+ await ingestMailOpportunities(f.env,f.primary,[normalized],f.identity,{writingContext:writing});
+ const {id}=f.db.prepare('SELECT id FROM private_mail_opportunities WHERE source_url=?').get('https://www.linkedin.com/jobs/view/56789/');
+ const {data}=await seedVerifiedMailOpportunity(f.db,id,writing,{now,recipients:['careers@harbour.example.org']});
+ assert.equal(data.messageFingerprintVersion,2);
+ const originalLinks=[{url:'https://www.linkedin.com/jobs/view/12345/',label:'View job'},{url:'https://www.linkedin.com/jobs/view/56789/',label:'General Practitioner — Coast Medical Centre'}];
+ const input=JSON.stringify([normalized.from,normalized.replyTo,normalized.subject,normalized.plainBody,originalLinks]);
+ const originalFingerprint=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input))).toString('hex');
+ assert.notEqual(data.messageFingerprint,originalFingerprint);
+ f.db.prepare("UPDATE private_mail_opportunities SET data_json=json_remove(json_set(data_json,'$.messageFingerprint',?),'$.messageFingerprintVersion') WHERE id=?").run(originalFingerprint,id);
+ const access=async()=>({subject:'sub1',email:'applicant@example.invalid',accessToken:'synthetic',scopes:['https://www.googleapis.com/auth/gmail.readonly']});
+ const result=await getOwnedMailOpportunityContext(f.env,owner,{id},async()=>Response.json(raw),access);
+ assert.equal(result.sourceFingerprint,originalFingerprint);
 });
 test('source 401 refreshes once for the same identity, while redirects and changed identities fail closed',async()=>{
  const f=fixture(),raw=rawMessage('refresh');await ingestMailOpportunities(f.env,f.primary,[normalizeMessage(raw)],f.identity,{writingContext:writing});const id=f.db.prepare('SELECT id FROM private_mail_opportunities').get().id;let refreshes=0,reads=0;

@@ -116,6 +116,8 @@ def item(identifier, mailbox="primary"):
     if scenario == "source_restrictions":
         research["gaps"] = ["source_registration_restricted", "source_australian_residence_required", "source_level1_restricted", "source_sponsorship_restricted", "source_supervision_restricted", "source_img_restricted", "source_applications_closed", "source_deadline_expired"]
     result = {"id": identifier, "title": "General practitioner; supervision needs confirmation", "clinicName": name, "sourceUrl": "https://clinic.example.invalid/careers", "receivedAt": "2026-11-18T02:00:00Z", "mailbox": mailbox, "sourceKind": "linkedin_alert", "status": "suggested", "unread": True, "fit": {"priority": "high", "level1": "unknown", "sponsorship": "unknown", "pesci": "unknown"}, "bucket": bucket, "canPrepare": bucket == "ready" or bucket == "general" and identifier == general_ready, "generalReason": "published_recruitment_contact_required" if identifier == general_pending else None, "draft": letter_proposal(identifier, cv_latest, mailbox) if scenario in ["inline_cached", "inline_order"] else {"status": "not_prepared"}, "research": research, "outreachMode": "general_enquiry" if bucket == "general" else "initial_enquiry" if scenario.startswith("inline") and identifier == second else "job_application" if scenario.startswith("inline") else None, "provenance": {"gmailId": "syntheticMessage", "threadId": "syntheticThread"}}
+    if scenario == "source_filter" and identifier in [first, researching]:
+        result["sourceKind"] = "email_offer"
     if scenario == "all_leads" and identifier == researching:
         result.update(priorContact={"status": "sent", "recordedAt": "2026-11-24T05:30:00Z"})
     if scenario == "all_leads" and identifier == general_pending:
@@ -132,10 +134,11 @@ def route(request):
     query = parse_qs(parsed.query)
     mailbox = query.get("mailbox", ["primary"])[0]
     bucket = query.get("bucket", ["ready"])[0]
+    source = query.get("source", ["all"])[0]
     path = parsed.path
     method = request.request.method
     if method == "GET" and path == "/api/google/mail-opportunities":
-        list_reads.append({"sort": query.get("sort", [None])[0], "offset": query.get("offset", ["0"])[0], "mailbox": mailbox, "bucket": bucket})
+        list_reads.append({"sort": query.get("sort", [None])[0], "offset": query.get("offset", ["0"])[0], "mailbox": mailbox, "bucket": bucket, "source": source})
     if path == "/api/public-config":
         request.fulfill(json={"authRequired": True, "supabaseUrl": "https://auth.example.invalid", "publishableKey": "sb_publishable_synthetic"})
         return
@@ -188,6 +191,11 @@ def route(request):
             request.fulfill(json=item(path.rsplit("/", 1)[-1], mailbox))
         elif scenario == "defer":
             pending.append((request, {"items": [item(first, mailbox)], "bucket": bucket, "unreadCount": 1, "more": False}))
+        elif scenario == "source_filter":
+            offset = int(query.get("offset", ["0"])[0])
+            ids = [second] if source == "linkedin" or source == "all" and offset else [first]
+            more = source == "all" and not offset
+            request.fulfill(json={"items": [item(candidate, mailbox) for candidate in ids], "bucket": bucket, "source": source, "totalMatching": 2 if source == "all" else 1, "unreadCount": 2, "allCount": 1504, "more": more, "nextOffset": 25 if more else None})
         elif scenario in ["buckets", "bucket_moved", "all_leads", "schedule"]:
             # Include one stray research record during the synthetic response
             # to ensure the browser rejects out-of-bucket rows independently.
@@ -928,6 +936,36 @@ with sync_playwright() as playwright:
     assert not [entry for entry in writes[before_batch:] if entry["path"].endswith("/send")]
     assert not errors, errors
 
+    # Source filtering spans the full mailbox and persists only for its owner.
+    scenario = "source_filter"
+    owner = "44444444-4444-4444-8444-444444444444"
+    page.goto(base)
+    page.evaluate("(owner)=>window.__owner(owner)", owner)
+    source = panel.get_by_label("منبع فرصت‌های ایمیلی", exact=True)
+    expect(source).to_have_value("all")
+    panel.get_by_role("button", name=re.compile("^همهٔ سرنخ‌ها")).click()
+    expect(cards.first).to_have_attribute("id", "mail-opportunity-" + first)
+    before = len(writes)
+    source.select_option("linkedin")
+    expect(cards.first).to_have_attribute("id", "mail-opportunity-" + second)
+    assert list_reads[-1]["source"] == "linkedin" and list_reads[-1]["bucket"] == "research" and list_reads[-1]["offset"] == "0"
+    expect(panel.get_by_role("button", name=re.compile("^همهٔ سرنخ‌ها"))).to_contain_text("۱٬۵۰۴")
+    expect(panel.get_by_role("status").filter(has_text="مورد از این منبع در فهرست فعلی")).to_contain_text("۱")
+    page.goto(base)
+    page.evaluate("(owner)=>window.__owner(owner)", owner)
+    expect(source).to_have_value("linkedin")
+    expect(cards.first).to_have_attribute("id", "mail-opportunity-" + second)
+    page.evaluate("window.__focus({id: '" + researching + "', mailbox:'primary'})")
+    expect(source).to_have_value("all")
+    expect(page.locator("#mail-opportunity-" + researching + " .mail-opportunity-detail")).to_be_visible()
+    source.select_option("gmail")
+    expect(cards.first).to_have_attribute("id", "mail-opportunity-" + first)
+    expect(panel.locator(".mail-opportunity-detail")).to_have_count(0)
+    page.evaluate("window.__owner('55555555-5555-4555-8555-555555555555')")
+    expect(source).to_have_value("all")
+    assert not [entry for entry in writes[before:] if entry["path"].endswith(("/send", "/schedule"))]
+    page.close()
+
     # A Telegram link survives the real login gate. The exact secondary item
     # opens only after /me has verified its application owner.
     owner = "ownerA"
@@ -977,10 +1015,19 @@ with sync_playwright() as playwright:
     expect(first_action).to_be_enabled()
     first_action.click()
     expect(gate.locator("#mail-opportunity-" + first + " .mail-opportunity-detail")).to_be_visible()
+    scenario = "source_filter"
+    gate.get_by_role("button", name="همه بخش‌ها", exact=True).click()
+    gate.get_by_role("region", name="همهٔ بخش‌های پنل", exact=True).get_by_role("button", name="لینکدین و شبکه‌سازی", exact=True).click()
+    gate.get_by_role("button", name="دیدن سرنخ‌های LinkedIn در پنل", exact=True).click()
+    gated_mail = gate.locator("#mail-opportunities")
+    expect(gated_mail.get_by_role("button", name=re.compile("^همهٔ سرنخ‌ها"))).to_have_attribute("aria-pressed", "true")
+    expect(gated_mail.get_by_label("منبع فرصت‌های ایمیلی", exact=True)).to_have_value("linkedin")
+    expect(gated_mail.locator("#mail-opportunity-" + second)).to_be_visible()
+    assert list_reads[-1]["source"] == "linkedin" and list_reads[-1]["bucket"] == "research"
     assert not [entry for entry in writes[before:] if entry["path"].endswith("/send")]
     assert not errors, errors
     browser.close()
 
 server.shutdown()
 workspace.cleanup()
-print("PASS private mail opportunities: separated inboxes, deep links, owner isolation, owned CVs, reviewed sending, two general enquiry templates, single and batch scheduling, persisted cancellation, and bilingual mobile rendering.")
+print("PASS private mail opportunities: source filtering before pagination, LinkedIn inbox shortcut, separated mailboxes, deep links, owner isolation, owned CVs, reviewed sending, general enquiry scheduling and bilingual mobile rendering.")

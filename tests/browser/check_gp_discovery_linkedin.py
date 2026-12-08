@@ -24,7 +24,7 @@ import {GPDiscovery} from 'REPO/src/gp-discovery.jsx';
 import {LanguageControl} from 'REPO/src/language-control.jsx';
 import 'REPO/src/workspace-style.css';
 const sources=[{id:'synthetic-qld',name:'Synthetic Queensland discovery source',state:'QLD',channel:'workforce',trust:'official',url:'https://synthetic.example.invalid/qld'},{id:'synthetic-au',name:'Synthetic national discovery source',state:'AU',channel:'clinic',trust:'unofficial',url:'https://synthetic.example.invalid/au'}];
-function Harness(){const [notice,setNotice]=useState('');return <div className="app arash-workspace" style={{display:'block'}}><div className="page" style={{maxWidth:1100,margin:'auto',padding:16}}><LanguageControl personId="arash"/><GPDiscovery sources={sources} notify={setNotice}/><p role="status">{notice}</p></div></div>};
+function Harness(){const [notice,setNotice]=useState('');return <div className="app arash-workspace" style={{display:'block'}}><div className="page" style={{maxWidth:1100,margin:'auto',padding:16}}><LanguageControl personId="arash"/><GPDiscovery sources={sources} notify={setNotice} onLinkedInLeads={()=>{window.__linkedInLeads=true;}}/><p role="status">{notice}</p></div></div>};
 createRoot(document.getElementById('root')).render(<Harness/>);
 """.replace('REPO', REPO.as_posix())
     build = {'stdin': {'contents': harness, 'resolveDir': str(REPO), 'sourcefile': 'gp-discovery-linkedin.jsx', 'loader': 'jsx'}, 'outfile': str(root/'app.js'), 'bundle': True, 'format': 'esm', 'external': ['/fonts/*'], 'logLevel': 'silent'}
@@ -68,7 +68,15 @@ createRoot(document.getElementById('root')).render(<Harness/>);
         assert '\\' not in focused_terms
         indexed = page.get_by_role('link', name='جست‌وجوی آگهی‌های عمومی LinkedIn در وب', exact=True)
         q = parse_qs(urlparse(indexed.get_attribute('href')).query)['q'][0]
+        assert 'site:linkedin.com/jobs/view' in q and 'Townsville' in q and 'Queensland' in q
+        assert 'level 1' not in q and 'visa sponsorship' not in q and 'limited registration' not in q
+        precision = page.get_by_role('link', name='جست‌وجوی دقیق آگهی‌های LinkedIn در وب', exact=True)
+        q = parse_qs(urlparse(precision.get_attribute('href')).query)['q'][0]
         assert 'site:linkedin.com/jobs/view' in q and 'level 1' in q and 'visa sponsorship' in q and '\\' not in q
+        page.get_by_text('دریافت آگهی‌های LinkedIn در Gmail', exact=True).click()
+        assert urlparse(page.get_by_role('link', name='راهنمای هشدار شغلی LinkedIn', exact=True).get_attribute('href')).path == '/help/linkedin/answer/a511279'
+        page.get_by_role('button', name='دیدن سرنخ‌های LinkedIn در پنل', exact=True).click()
+        assert page.evaluate('window.__linkedInLeads')
         # Search-only wording controls must not filter the registered discovery source list.
         expect(page.get_by_text('Synthetic Queensland discovery source', exact=True)).to_have_count(1)
         expect(page.get_by_text('Synthetic national discovery source', exact=True)).to_have_count(1)
