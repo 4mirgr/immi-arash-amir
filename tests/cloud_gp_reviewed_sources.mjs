@@ -12,6 +12,7 @@ const active=defs.filter(s=>s.executable),allActive=SOURCE_REGISTRY.filter(s=>s.
 const html=body=>'<html><head><title>Synthetic clinic careers</title></head><body>'+body+'</body></html>';
 function content(source,negative=false){
  if(source.id==='reviewed-ausdocs-img-network')return html('<h2>General Expressions of Interest</h2><p>General enquiries.</p><p>Tell us about your training and we can discuss employment opportunities in our network.</p><h3>General Practitioner – International Interest</h3><p>Ausdocs Group</p><p>VIEW / APPLY</p><h3>Practice Nurse</h3><a href="mailto:nursing@example.invalid">Apply</a><h3>Career Enquiry</h3><p><a href="mailto:fixture@ausdocsgroup.com.au">fixture@ausdocsgroup.com.au</a></p>');
+ if(source.id==='reviewed-rdn-rural-gp-assessment')return html('<p>Unrelated contact unrelated@example.invalid.</p><h1>Apply to Work as a Rural GP</h1><p>Rural Doctors Network (RDN) provides tailored recruitment support to eligible doctors seeking work in rural general practice in New South Wales.</p><p>Historical Programme X.</p><h3>Lodging an assessment application</h3><p>Doctors use our recruitment assessment to discuss suitability, location and practice requirements.</p><h3>More information</h3><p>Contact RDN Recruitment at <a href="mailto:recruitment@example.invalid">recruitment@example.invalid</a>.</p>');
  return html(source.id==='reviewed-hwq-wembley-level1'?'<p>Publisher headquarters email publisher@example.invalid.</p><h2>Position Highlights:</h2><p>General Practitioner opportunity for International Medical Graduates requiring Level 1-2 supervision. AMC Certificate required. Eligibility for RACGP PESCI assessment.</p><h3>Practice Contact Details:</h3><p>Practice: Wembley Rd Medical Centre Contact: Synthetic contact Phone: 07 1234 5678 Email: apply@wrmc.au Website: www.wrmc.au</p><button>APPLY NOW!</button><p>Publisher elsewhere email publisher@example.invalid.</p>':'<h1>General Practitioner employment and training</h1><p>Our practice invites GP enquiries and international medical graduates to discuss the requirements of supervised general practice.</p><p>'+(negative?'We currently do not have any positions for PESCI or Level 1 supervision.':'IMG support may be available, subject to registration requirements.')+'</p><p>Email your CV to <a href="mailto:recruit@example.invalid">our recruitment team</a>.</p>');
 }
 function fixture(position){
@@ -20,7 +21,7 @@ function fixture(position){
  const binding={prepare(sql){return{bind(...args){const st=db.prepare(sql);return{async first(){return st.get(...args)||null;},async all(){return{results:st.all(...args)};},async run(){return{success:true,meta:st.run(...args)};},_run(){return st.run(...args);}};}};},async batch(items){db.exec('BEGIN');try{for(const item of items)item._run();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}};return{db,env:{OPPORTUNITY_DB:binding}};
 }
 test('only reviewed successful collector HTTP pages activate; unavailable restriction source stays manual',()=>{
- assert.equal(active.length,13);assert.equal(new Set(defs.map(s=>s.id)).size,defs.length);assert.equal(defs.find(s=>s.id==='reviewed-ararat-level1-restriction').executable,false);
+ assert.equal(active.length,14);assert.equal(new Set(defs.map(s=>s.id)).size,defs.length);assert.equal(defs.find(s=>s.id==='reviewed-ararat-level1-restriction').executable,false);
  for(const source of defs){assert.equal(new URL(source.feedUrl).protocol,'https:');assert.deepEqual(source.allowedHosts,[new URL(source.feedUrl).hostname]);assert(source.reason);assert.equal(source.evidenceQuotes,undefined);assert.equal(source.publishedContacts,undefined);assert(SOURCE_REGISTRY.some(s=>s.id===source.id));}
 });
 test('new first-party and workforce pages retain real text, contacts and uncertainty instead of making offers',async()=>{
@@ -68,9 +69,23 @@ test('referral adapter isolates the practice contact and retains AMC/PESCI requi
  assert.throws(()=>normalize(source,html('General Practitioner jobs with no identifiable current practice section.')),e=>e.code==='reviewed_gp_job_section_missing');
 });
 test('network pages remain enquiry registers and cannot widen their host or fabricate a current vacancy',()=>{
- for(const source of active.filter(s=>s.kind==='employment_register'&&s.id!=='reviewed-queen-street-img-training')){const [row]=normalize({...source,feedUrl:'https://evil.invalid/',allowedHosts:['evil.invalid']},content(source));assert.equal(row.kind,'employment_register');assert.equal(row.url,source.feedUrl);assert.match(row.title,/expression of interest/);assert.equal(row.contactEvidence[0].sourceURL,source.feedUrl);}
+ for(const source of active.filter(s=>s.kind==='employment_register'&&s.id!=='reviewed-queen-street-img-training')){
+  const [row]=normalize({...source,feedUrl:'https://evil.invalid/',allowedHosts:['evil.invalid']},content(source));
+  assert.equal(row.kind,'employment_register');assert.equal(row.url,source.feedUrl);assert.match(row.title,/expression of interest/);
+  if(source.id==='reviewed-rdn-rural-gp-assessment')assert.deepEqual(row.contactEvidence,[]);
+  else assert.equal(row.contactEvidence[0].sourceURL,source.feedUrl);
+ }
  assert.throws(()=>normalize({...active[0],id:'unregistered'},content(active[0])));assert.throws(()=>normalize({...active[0],adapter:'other'},content(active[0])));assert.throws(()=>normalize(defs.find(s=>s.id==='reviewed-ararat-level1-restriction'),content(defs.find(s=>s.id==='reviewed-ararat-level1-restriction'))));
  for(const bad of ['Not HTML',html('Access denied'), html('General Practitioner careers — verify you are human. '+ 'This page requires a browser challenge. '.repeat(8)), 'x'.repeat(1000001)])assert.throws(()=>normalize(active[1],bad));
+});
+test('NSW recruitment assessment excludes older programme text and leaves eligibility open',()=>{
+ const source=defs.find(s=>s.id==='reviewed-rdn-rural-gp-assessment');
+ const [row]=normalize(source,content(source));
+ assert.equal(row.kind,'employment_register');
+ assert.match(row.fullText,/recruitment assessment/i);
+ assert.doesNotMatch(row.fullText,/Historical Programme X|unrelated@example/);
+ assert.equal(row.closingAt,null);
+ assert.throws(()=>normalize(source,content(source).replace('Lodging an assessment application','Other services')));
 });
 test('mixed clinic careers page imports and re-reads only the supervised GP training enquiry',async()=>{
  const source=defs.find(s=>s.id==='reviewed-queen-street-img-training');

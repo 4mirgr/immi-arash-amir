@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import {dispatchMailOpportunityNotifications as dispatchReal,dispatchTelegramNotifications,mailOpportunityAlertText} from '../cloud/telegram-notifications.mjs';
+import {dispatchArashCareerDigest,dispatchMailOpportunityNotifications as dispatchReal,dispatchTelegramNotifications,mailOpportunityAlertText} from '../cloud/telegram-notifications.mjs';
+import {runMailOpportunityNotificationCycle} from '../cloud/mail-opportunity-notification-cycle.mjs';
 import {upsertOpportunityBatch} from '../cloud/opportunity-store.mjs';
 
 const fixtures=new WeakMap();
@@ -13,7 +14,7 @@ const hash=async text=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',n
 function binding(db,counters){return {async batch(items){db.exec('BEGIN');try{for(const item of items)await item.run();db.exec('COMMIT');}catch(error){db.exec('ROLLBACK');throw error;}},prepare(sql){return {bind(...values){return {async first(){counters.queries++;return db.prepare(sql).get(...values)||null;},async all(){counters.queries++;return {results:db.prepare(sql).all(...values)};},async run(){counters.queries++;return {meta:db.prepare(sql).run(...values)};}};},async first(){counters.queries++;return db.prepare(sql).get()||null;}};}};}
 async function fixture(){
  const db=new DatabaseSync(':memory:'),pub=new DatabaseSync(':memory:'),counters={queries:0,http:0};
- for(const file of ['telegram-notifications-schema.sql','google-schema.sql','mail-automation-schema.sql'])db.exec(readFileSync(new URL('../cloud/'+file,import.meta.url),'utf8'));
+ for(const file of ['telegram-notifications-schema.sql','google-schema.sql','mail-automation-schema.sql','clinic-bank-schema.sql'])db.exec(readFileSync(new URL('../cloud/'+file,import.meta.url),'utf8'));
  // This test exercises the adapter's narrow storage contract independently of
  // the email parser, using synthetic rows and no real message content.
  db.exec(`CREATE TABLE private_mail_opportunities(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,root_owner_id TEXT NOT NULL,profile_id TEXT NOT NULL,google_sub TEXT NOT NULL,gmail_id TEXT,thread_id TEXT,source_url TEXT,title TEXT,clinic_name TEXT,status TEXT,fit_json TEXT,data_json TEXT,draft_json TEXT,created_at INTEGER,updated_at INTEGER,received_at INTEGER,read_at INTEGER,notification_eligible INTEGER,notification_claimed_at INTEGER,notification_sent_at INTEGER)`);
@@ -33,6 +34,98 @@ async function fixture(){
  fixtures.set(env,{sourceValidator});
  return {db,pub,env,counters,calls,fetcher,seed,sourceValidator,sourceChecks,get membership(){return membership;}};
 }
+
+test('scheduled Arash summary can report newly discovered LinkedIn leads before any application letter is ready',async()=>{
+ const f=await fixture(),now=NOW+5*60000;
+ f.seed(1,{notification_eligible:0,draft_json:null,data_json:JSON.stringify({sourceKind:'linkedin_alert',body:'PRIVATE_LINKEDIN_TEXT'})});
+ const result=await runMailOpportunityNotificationCycle(f.env,{fetcher:f.fetcher,now,alerts:async()=>({status:'idle',attempted:0}),publicAlerts:async()=>({status:'idle',attempted:0})});
+ assert.equal(result.digest?.status,'sent');
+ assert.equal(f.calls.length,1);
+ const payload=JSON.parse(f.calls[0].options.body);
+ assert.equal(payload.chat_id,'23456');
+ assert.match(payload.text,/LinkedIn/);
+ assert.doesNotMatch(JSON.stringify(payload),/PRIVATE_LINKEDIN_TEXT|Synthetic Community Practice|synthetic-gmail|آمادهٔ بازبینی/);
+ assert.equal(new URL(payload.reply_markup.inline_keyboard[0][0].url).href,'https://drgerami-md.ir/aus/');
+});
+
+test('a disconnected Gmail slot can be renewed from the panel while Australian leads and verified backup progress remain visible',async()=>{
+ const f=await fixture(),now=NOW+5*60000,stamp=new Date(NOW).toISOString();
+ f.db.prepare("UPDATE google_accounts SET status='reconnect_required' WHERE owner_id='arash-owner'").run();
+ f.seed(1,{notification_eligible:0,draft_json:null,data_json:JSON.stringify({sourceKind:'linkedin_alert'})});
+ f.seed(2,{owner_id:'arash-owner:secondary',google_sub:'arash-second-sub',data_json:JSON.stringify({publicationClosed:true})});
+ f.seed(3,{owner_id:'arash-owner:secondary',google_sub:'replaced-account'});
+ f.seed(4,{owner_id:'arash-owner:secondary',google_sub:'arash-second-sub',title:'Automatic reply: GP enquiry'});
+ const source={id:'synthetic-local-gp',name:'Synthetic clinic',country:'AU',state:'WA',trust:'official',allowedHosts:['jobs.example.invalid']};
+ await upsertOpportunityBatch(f.env.OPPORTUNITY_DB,source,[
+  {externalId:'public-reserve',title:'Synthetic public employer enquiry',organization:'Synthetic group',organizationDomain:'example.invalid',url:'https://jobs.example.invalid/expression',kind:'employment_register',opportunityType:'job'},
+  {externalId:'closed-role',title:'Synthetic closed GP ad',organization:'Synthetic group',organizationDomain:'example.invalid',url:'https://jobs.example.invalid/closed',kind:'vacancy',opportunityType:'job',closingAt:new Date(NOW-60000).toISOString()},
+ ],stamp);
+ f.db.prepare("INSERT INTO clinic_bank_leads(id,owner_id,profile_id,url,status,read_at,last_success_at,created_at,updated_at) VALUES('private-fallback','arash-owner','arash','https://backup.example.au/','public_page_read',?,?,?,?)").run(stamp,stamp,stamp,stamp);
+ f.counters.queries=0;
+ const result=await dispatchArashCareerDigest(f.env,{fetcher:f.fetcher,now});
+ assert.equal(result.status,'sent');
+ const payload=JSON.parse(f.calls[0].options.body);
+ assert.match(payload.text,/اتصال Gmail را دوباره تأیید کنید/);
+ assert.match(payload.text,/۱ مورد تازه از منابع استخدام استرالیا، شامل ۱ مسیر ابراز علاقه/);
+ assert.match(payload.text,/شواهد عمومی ۱ گزینهٔ پشتیبان/);
+ assert.doesNotMatch(JSON.stringify(payload),/هشدارهای LinkedIn|synthetic group|jobs\.example|backup\.example|synthetic@example/);
+ assert(f.counters.queries+f.counters.http<=16);
+});
+
+test('the career digest has a Tehran daily claim and a half-open checkpoint for arrivals during its send',async()=>{
+ const f=await fixture(),now=NOW+5*60000;
+ f.seed(1);
+ const results=await Promise.all([dispatchArashCareerDigest(f.env,{fetcher:f.fetcher,now}),dispatchArashCareerDigest(f.env,{fetcher:f.fetcher,now})]);
+ assert.equal(results.reduce((sum,result)=>sum+result.attempted,0),1);
+ assert.equal(f.calls.length,1);
+ f.seed(2,{created_at:now,received_at:now});
+ assert.equal((await dispatchArashCareerDigest(f.env,{fetcher:f.fetcher,now:now+12*60000})).status,'idle');
+ assert.equal((await dispatchArashCareerDigest(f.env,{fetcher:f.fetcher,now:now+86400000})).status,'sent');
+ assert.equal(f.calls.length,2);
+ assert.match(JSON.parse(f.calls[1].options.body).text,/۱ سرنخ تازه/);
+ assert.equal(f.db.prepare("SELECT count(*) AS total FROM telegram_notification_receipts WHERE event_key GLOB 'career_panel_digest:*'").get().total,2);
+ assert.equal(f.db.prepare("SELECT count(*) AS total FROM private_mail_opportunities WHERE notification_sent_at IS NOT NULL").get().total,0);
+});
+
+test('career digest does not bypass quiet hours, opt-in, bot trust or last-minute revocation',async()=>{
+ const f=await fixture(),now=NOW+5*60000;
+ f.seed(1);
+ const settings=f.db.prepare("UPDATE telegram_accounts SET quiet_start=?,quiet_end=?,enabled=? WHERE owner_id='arash-owner'");
+ settings.run(12,14,1);
+ assert.equal((await dispatchArashCareerDigest(f.env,{fetcher:f.fetcher,now})).status,'idle');
+ settings.run(0,0,0);
+ assert.equal((await dispatchArashCareerDigest(f.env,{fetcher:f.fetcher,now})).status,'idle');
+ settings.run(0,0,1);
+ const proof=f.db.prepare('SELECT identity_hash FROM telegram_bot_state').get().identity_hash;
+ f.db.prepare("UPDATE telegram_bot_state SET identity_hash='stale'").run();
+ assert.equal((await dispatchArashCareerDigest(f.env,{fetcher:f.fetcher,now})).status,'bot_verification_required');
+ f.db.prepare("UPDATE telegram_bot_state SET identity_hash=?").run(proof);
+ let checks=0;
+ const revoked=async(url,options)=>url.includes('/rpc/immi_automation_owner_active')?Response.json(++checks===1):f.fetcher(url,options);
+ assert.equal((await dispatchArashCareerDigest(f.env,{fetcher:revoked,now})).status,'cancelled');
+ assert.equal(checks,2);
+ assert.equal((await dispatchArashCareerDigest(f.env,{fetcher:f.fetcher,now})).status,'idle');
+ assert.equal(f.calls.length,0);
+});
+
+test('uncertain digest consumes the daily claim and a quiet week only earns a generic check-in',async()=>{
+ const f=await fixture(),now=NOW+5*60000;
+ f.seed(1);
+ let attempts=0;
+ const uncertain=async(url,options)=>{
+  if(url.includes('/rpc/immi_automation_owner_active'))return f.fetcher(url,options);
+  attempts++;
+  throw Error('private transport error');
+ };
+ assert.equal((await dispatchArashCareerDigest(f.env,{fetcher:uncertain,now})).status,'delivery_unknown');
+ assert.equal((await dispatchArashCareerDigest(f.env,{fetcher:uncertain,now:now+60000})).status,'idle');
+ assert.equal(attempts,1);
+ assert.equal((await dispatchArashCareerDigest(f.env,{fetcher:f.fetcher,now:now+6*86400000})).status,'idle');
+ assert.equal((await dispatchArashCareerDigest(f.env,{fetcher:f.fetcher,now:now+7*86400000})).status,'sent');
+ const payload=JSON.parse(f.calls[0].options.body);
+ assert.match(payload.text,/پنل کاریابی/);
+ assert.doesNotMatch(payload.text,/سرنخ تازه|مورد تازه|اتصال Gmail/);
+});
 
 test('disabled alerts read no account; missing schema or stale bot identity cannot send',async()=>{
  const env={MAIL_OPPORTUNITY_ALERTS_ENABLED:'false'};Object.defineProperty(env,'GOOGLE_DB',{get(){throw Error('Disabled must not read');}});assert.equal((await dispatch(env)).status,'disabled');

@@ -7,6 +7,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -50,6 +51,12 @@ createRoot(document.getElementById('root')).render(<Harness/>);
         target = page.get_by_label('محل کاوش GP', exact=True)
         expect(target.locator('option[value=linkedin_jobs]')).to_have_text('فرصت‌های کاری LinkedIn')
         expect(target.locator('option[value=linkedin]')).to_have_text('پست‌های عمومی LinkedIn')
+        public_search = page.get_by_role('link', name='بازکردن جست‌وجوی عمومی', exact=True)
+        q = parse_qs(urlparse(public_search.get_attribute('href')).query)['q'][0]
+        assert '"GP/VMO"' in q and 'Australia' in q and 'rural OR regional OR remote' not in q and 'limited registration' not in q
+        target.select_option('registers')
+        q = parse_qs(urlparse(public_search.get_attribute('href')).query)['q'][0]
+        assert '"expression of interest"' in q and '"talent pool"' in q
         target.select_option('linkedin_jobs')
         broad = page.get_by_role('link', name='جست‌وجوی گسترده در LinkedIn Jobs', exact=True)
         broad_url = urlparse(broad.get_attribute('href'))
@@ -61,6 +68,7 @@ createRoot(document.getElementById('root')).render(<Harness/>);
         assert parse_qs(urlparse(broad_href).query)['location'] == ['Townsville, Queensland, Australia']
         page.get_by_role('checkbox', name='عبارت Level 1', exact=True).check()
         page.get_by_role('checkbox', name='عبارت visa sponsorship', exact=True).check()
+        page.get_by_role('checkbox', name=re.compile('IMG')).check()
         assert broad.get_attribute('href') == broad_href, 'Optional precision terms must not narrow the broad search'
         focused = page.get_by_role('link', name='LinkedIn Jobs با واژه‌های انتخابی', exact=True)
         focused_terms = parse_qs(urlparse(focused.get_attribute('href')).query)['keywords'][0]

@@ -814,5 +814,27 @@
     "directHttpStatus": 200,
     "collectorUserAgentHttpStatus": 200,
     "activationAllowed": true
+  },
+  {
+    "id": "reviewed-rdn-rural-gp-assessment",
+    "name": "Rural Doctors Network — rural GP recruitment assessment",
+    "state": "NSW",
+    "trust": "official",
+    "feedUrl": "https://www.ruraldoctors.org/site/apply",
+    "portalUrl": "https://www.ruraldoctors.org/site/apply",
+    "allowedHosts": ["www.ruraldoctors.org"],
+    "organizationName": "Rural Doctors Network",
+    "organizationDomain": "ruraldoctors.org",
+    "location": "Rural and remote New South Wales",
+    "title": "Rural general practitioner recruitment assessment — Rural Doctors Network",
+    "kind": "employment_register",
+    "reviewedAt": "2026-12-09",
+    "limitations": [
+      "The publisher invites eligible GP applicants to request a recruitment assessment through its sign-in portal.",
+      "This is a reserve recruitment route. Named vacancies, work authorization and Level 1 supervision must each be established separately."
+    ],
+    "directHttpStatus": 200,
+    "collectorUserAgentHttpStatus": 200,
+    "activationAllowed": true
   }
 ]

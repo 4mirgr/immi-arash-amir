@@ -7,17 +7,17 @@ import {publicContactEmails} from './manual-outreach-contacts.mjs';
 
 const STATES=[['NSW','نیو ساوت ولز','New South Wales'],['VIC','ویکتوریا','Victoria'],['QLD','کوئینزلند','Queensland'],['WA','استرالیای غربی','Western Australia'],['SA','استرالیای جنوبی','South Australia'],['TAS','تاسمانی','Tasmania'],['NT','قلمرو شمالی','Northern Territory'],['ACT','قلمرو پایتخت','Australian Capital Territory Canberra']];
 const CHANNELS={workforce:'شبکهٔ نیروی سلامت',clinic:'کلینیک و مرکز محلی',social:'شبکهٔ اجتماعی عمومی',government:'دولتی و رسمی'};
-const TARGETS=[['jobs','آگهی استخدام'],['clinics','کلینیک‌های محلی'],['supervisors','سوپروایزر و آموزش GP'],['linkedin_jobs','فرصت‌های کاری LinkedIn'],['linkedin','پست‌های عمومی LinkedIn'],['facebook','پست‌های عمومی Facebook'],['telegram','صفحات عمومی Telegram']];
-const GP_KEYWORDS='("general practitioner" OR "GP doctor")';
+const TARGETS=[['jobs','آگهی استخدام'],['registers','گزینه‌های رزرو و ثبت علاقه‌مندی'],['clinics','کلینیک‌های محلی'],['supervisors','سوپروایزر و آموزش GP'],['linkedin_jobs','فرصت‌های کاری LinkedIn'],['linkedin','پست‌های عمومی LinkedIn'],['facebook','پست‌های عمومی Facebook'],['telegram','صفحات عمومی Telegram']];
+const GP_KEYWORDS='("general practitioner" OR "GP doctor" OR "GP/VMO" OR "family physician")';
 const text=value=>typeof value==='string'?value:'';
 function safeLink(value){try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password?url.href:null;}catch{return null;}}
 const sourceInState=(source,state)=>state==='all'||source.state===state||['AU','ALL','NATIONAL'].includes(source.state)||Array.isArray(source.states)&&source.states.includes(state);
-const queryTerms={jobs:'(jobs OR vacancy OR careers)',clinics:'("medical centre" OR "general practice" OR clinic) (careers OR recruitment)',supervisors:'("GP supervisor" OR "clinical supervisor" OR "supervised practice")',linkedin_jobs:'site:linkedin.com/jobs/view',linkedin:'site:linkedin.com/posts',facebook:'site:facebook.com',telegram:'site:t.me'};
+const queryTerms={jobs:'(jobs OR vacancy OR careers)',registers:'("expression of interest" OR "talent pool" OR "register your interest")',clinics:'("medical centre" OR "general practice" OR clinic) (careers OR recruitment)',supervisors:'("GP supervisor" OR "clinical supervisor" OR "supervised practice")',linkedin_jobs:'site:linkedin.com/jobs/view',linkedin:'site:linkedin.com/posts',facebook:'site:facebook.com',telegram:'site:t.me'};
 
 // Discovery links only. This component neither scrapes a network nor sends a message.
 export function GPDiscovery({sources=[],notify=()=>{},onLinkedInLeads}){
  const [state,setState]=useState('all'),[target,setTarget]=useState('jobs'),[place,setPlace]=useState('');
- const [rural,setRural]=useState(true),[img,setImg]=useState(true),[pesci,setPesci]=useState(false),[supervision,setSupervision]=useState(false),[levelOne,setLevelOne]=useState(false),[visa,setVisa]=useState(false);
+ const [rural,setRural]=useState(false),[img,setImg]=useState(false),[pesci,setPesci]=useState(false),[supervision,setSupervision]=useState(false),[levelOne,setLevelOne]=useState(false),[visa,setVisa]=useState(false);
  const [channel,setChannel]=useState('all'),[trust,setTrust]=useState('all'),[showAll,setShowAll]=useState(false);
  const query=useMemo(()=>[
   GP_KEYWORDS,

@@ -188,9 +188,11 @@ function whereFor(f,profile,now) {
   if(f.organizationId){clauses.push('organization_id=?');args.push(f.organizationId);}
   if(f.types.length){clauses.push('opportunity_type IN ('+f.types.map(()=>'?').join(',')+')');args.push(...f.types);}
   if(f.clinicalFocus!=='all'){
-    const gp="(instr(lower(title),'general practitioner')>0 OR instr(lower(title),'general practice')>0 OR instr(lower(title),'rural generalist')>0 OR instr(' '||lower(replace(title,'-',' '))||' ',' gp ')>0)";
+    const gpTitleAliases=['general practitioner','general practice','rural generalist','family physician','family doctor','primary care physician'];
+    const gp=gpTitleAliases.map(()=>"instr(lower(title),?)>0").concat("lower(' '||title||' ') GLOB '*[^a-z0-9]gp[^a-z0-9]*'").join(' OR ');
     const medical=f.clinicalFocus==='medical'?" OR instr(lower(title),'medical officer')>0 OR instr(lower(title),'medical practitioner')>0":"";
     clauses.push("country='AU' AND opportunity_type='job' AND ("+gp+medical+") AND instr(lower(title),'nurs')=0 AND instr(lower(title),'manager')=0 AND instr(lower(title),'reception')=0");
+    args.push(...gpTitleAliases);
   }
   if(f.ruralOnly==='true')clauses.push("(instr(lower(title||' '||coalesce(json_extract(data,'$.summary'),'')||' '||coalesce(json_extract(data,'$.fullText'),'')||' '||coalesce(json_extract(data,'$.location'),'')),'rural')>0 OR instr(lower(data),'regional')>0 OR instr(lower(data),'remote')>0)");
   if(f.q){clauses.push("instr(lower(title||' '||data),?)>0");args.push(f.q);}

@@ -11,7 +11,7 @@ import {buildGeneralMailEnquiry,DEFAULT_GENERAL_MAIL_TEMPLATE,validGeneralMailTe
 import {assessMailOutreachEvidence,assessGeneralMailOutreachEvidence,inferMailLeadEmployerName,mailLeadPublicURL,mailEmployerPublicURL,verifiedMailApplicationURL,mailInitialEnquiryKey,MAIL_LEAD_DISCOVERY_VERSION} from './mail-lead-discovery.mjs';
 import {applyOwnedMailClinicBankProof} from './mail-clinic-bank-proof.mjs';
 import {hydrateMailOpportunityEdit,handleMailOpportunityEditsRequest} from './mail-opportunity-edits.mjs';
-import {isMailGPJobAnchor,buildMailPublicJobLead,hasExplicitForeignGPJobLocation} from './mail-public-job-headline.mjs';
+import {isMailGPJobAnchor,buildMailPublicJobLead,hasExplicitForeignGPJobLocation,isMailTrackingSourceURL} from './mail-public-job-headline.mjs';
 
 const DAY=86400000,MAX_AGE=14*DAY,GENERAL_WAIT=5*DAY,MAX_INPUTS=8,MAX_CANDIDATES=3,INPUT_LEASE_MS=300000,MESSAGE_FINGERPRINT_VERSION=2;
 const LAST_RESEARCH="(SELECT r.last_read_at FROM private_mail_opportunity_research r WHERE r.opportunity_id=o.id AND r.owner_id=o.owner_id AND r.google_sub=o.google_sub)";
@@ -26,7 +26,14 @@ const GAP_ID='__history_gap__';
 const GMAIL=/^[A-Za-z0-9_-]{1,200}$/;
 const GP=/\b(?:general practitioner|general practice|family (?:physician|medicine)|rural generalist|GP)\b/i;
 const CAREER=/\b(?:job|jobs|vacanc(?:y|ies)|position|positions|recruit(?:ing|ment)?|hiring|career|opportunit(?:y|ies)|offer|interview|application|apply|invitation to discuss)\b/i;
-const AU=/\b(?:Australia(?:n)?|Sydney|Melbourne|Brisbane|Perth|Adelaide|Canberra|Hobart|Darwin|Queensland|Victoria|Tasmania|New South Wales|South Australia|Western Australia|Northern Territory|NSW|QLD|VIC|ACT)\b/i;
+const AU=/\b(?:Australia(?:n)?|Sydney|Melbourne|Brisbane|Perth|Adelaide|Canberra|Hobart|Darwin|Queensland|Victoria|Tasmania|New South Wales|South Australia|Western Australia|Northern Territory|AHPRA|PESCI)\b/i;
+const AU_STATE=/\b(?:NSW|QLD|VIC|ACT|SA|WA|NT|TAS)\b/;
+const STOP_LEAD=/\b(?:application\s+(?:(?:was|is|has been)\s+)?(?:rejected|declined|unsuccessful)|not\s+(?:currently\s+)?(?:recruiting|hiring)|no\s+(?:current\s+)?vacancies|(?:do not|don't|please stop|stop)\s+(?:contact(?:ing)?|email(?:ing)?)|delivery fail|undeliverable)\b/i;
+const JOB_BOARD=/(?:^|\.)(linkedin\.com|seek\.com\.au|indeed\.com(?:\.au)?|jora\.com|careerjet\.com\.au)$/i;
+const LINKEDIN_JOB=/^https:\/\/www\.linkedin\.com\/jobs\/view\/\d+\/$/i;
+const JOB_PATH=/(?:^|[/_-])(?:jobs?|careers?|vacanc(?:y|ies)|recruit(?:ing|ment)?|positions?)(?:[/_?\-]|$)/i;
+const JOB_BUTTON=/^(?:(?:view|see|open)(?: this)? (?:job|position)|apply now)$/i;
+const CV_REQUEST=/\b(?:(?:please|could you)\s+(?:send|forward|share|provide)(?:\s+us)?\s+(?:your\s+)?(?:CV|resume|curriculum vitae)|(?:can|could)\s+we\s+(?:arrange|schedule)\s+(?:a|an)\s+(?:meeting|call))\b/i;
 const NON_GP=/\b(?:nurs(?:e|ing)|receptionist|dentist|dental|physiotherap(?:y|ist)|practice manager|administrat(?:or|ion)|PhD|postdoctoral|scholarship|research assistant)\b/i;
 const INSTRUCTION=/ignore.{0,50}instructions?|system prompt|api[ _-]?key|password|credit.?card|send.{0,40}(?:token|secret)|javascript:/i;
 const NO_REPLY=/^(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon|postmaster|alerts?|notifications?|updates?|newsletters?|bounce)[+@._-]/i;
@@ -116,28 +123,45 @@ function fitSignals(value){
  const level1=map(assessed.signals.level1),sponsorship=map(assessed.signals.sponsorship),pesci=map(assessed.signals.pesci),registration=map(assessed.signals.registration);
  return {priority:level1==='supported'&&sponsorship!=='restricted'&&registration!=='restricted'?'high':'review',why:['medical_gp_role','australian_context',...(level1==='supported'?['level1_wording']:[]),...(sponsorship==='supported'?['visa_sponsorship_wording']:[])],level1,sponsorship,pesci,registration,assessment:'mail_text_signals_not_acceptance_probability',acceptanceProbability:null};
 }
-export function isMailOpportunityMessage(message){
- if(!visible(message)||correspondenceReason(message.subject))return false;const value=[message.subject,content(message)].join('\n');
- const from=extractEmails(message.from||'')[0]||'',australia=AU.test(value)||/\.com\.au$|\.org\.au$|\.net\.au$/i.test(from.split('@')[1]||'');
- return GP.test(value)&&CAREER.test(value)&&australia&&!/\b(?:application (?:was |has been )?(?:rejected|unsuccessful)|not recruiting|no vacancies|do not contact|delivery fail|undeliverable)\b/i.test(value);
+function mailLeadContext(message){
+ if(!message||!visible(message)||correspondenceReason(message.subject))return null;
+ const body=content(message),subject=text(message.subject,2000),value=subject+'\n'+body;
+ if(STOP_LEAD.test(value))return null;
+ const fromDomain=(extractEmails(message.from||'')[0]||'').split('@')[1]||'';
+ const australian=AU.test(value)||AU_STATE.test(value)||/\.au$/i.test(fromDomain);
+ const directClinicRequest=!CONSUMER.test(fromDomain)&&/\.au$/i.test(fromDomain)&&/\b(?:Level\s*(?:1|one)\s+(?:clinical\s+)?supervision|PESCI)\b/i.test(value)&&CV_REQUEST.test(body);
+ if(australian&&GP.test(value)&&(CAREER.test(value)||directClinicRequest))return {body,fromDomain};
+ // Some board digests put the only role and location in the visible HTML
+ // card. A card-only match must be supported by this card's own geography
+ // and a job link on the same board as the sender.
+ const board=JOB_BOARD.exec(fromDomain)?.[1];
+ if(!board||/^\s*(?:re|fw|fwd)\s*:/i.test(subject))return null;
+ const messageLinks=links(message),cards=messageLinks.filter(link=>{
+  if(!link.publicJobLead||JOB_BOARD.exec(host(link.url)||'')?.[1]!==board)return false;
+  if(board==='linkedin.com'?!LINKEDIN_JOB.test(link.url):!JOB_PATH.test(new URL(link.url).pathname)&&!isMailTrackingSourceURL(link.url))return false;
+  return Boolean(link.publicJobLead.locationHint||link.publicJobLead.localities.length||AU.test(link.label)||AU_STATE.test(link.label));
+ });
+ return cards.length?{body,fromDomain,cards,messageLinks}:null;
 }
+export function isMailOpportunityMessage(message){return mailLeadContext(message)!==null;}
 export async function extractMailOpportunityCandidates(message,{now=Date.now()}={}){
- if(!isMailOpportunityMessage(message)||!GMAIL.test(message?.id||'')||!GMAIL.test(message.threadId||''))return [];
- const body=content(message),messageLinks=links(message),from=extractEmails(message.from||'')[0]||'',linkedin=/(?:^|\.)linkedin\.com$/i.test(from.split('@')[1]||'');
+ const context=mailLeadContext(message);if(!context||!GMAIL.test(message?.id||'')||!GMAIL.test(message.threadId||''))return [];
+ const {body,fromDomain,cards,messageLinks=links(message)}=context,linkedin=/(?:^|\.)linkedin\.com$/i.test(fromDomain);
  if(!linkedin&&rankMessage(((message.subject||'')+'\n'+body).replace(/\bno\s+(?:work\s+visa|visa|employer)\s+sponsorship\s+(?:is\s+)?required\b/ig,'')).reasons.includes('rejection_or_unavailable_position_signal'))return [];
  const jobLabels=messageLinks.filter(link=>link.label&&GP.test(link.label)&&!NON_GP.test(link.label));
- const jobLinks=messageLinks.filter(link=>!hasExplicitForeignGPJobLocation(link.label)&&(/linkedin\.com\/jobs\/view\/|\b(?:job|career|vacanc|recruit|position)/i.test(link.url)||isMailGPJobAnchor(link)));
- const usable=jobLinks.filter(link=>link.label?GP.test(link.label)&&!NON_GP.test(link.label):jobLinks.length===1&&GP.test(message.subject+' '+body));
+ const jobLinks=messageLinks.filter(link=>!hasExplicitForeignGPJobLocation(link.label)&&(LINKEDIN_JOB.test(link.url)||/\b(?:job|career|vacanc|recruit|position)/i.test(link.url)||isMailGPJobAnchor(link)));
+ const usable=cards||jobLinks.filter(link=>link.label&&GP.test(link.label)&&!NON_GP.test(link.label));
+ if(!cards&&!usable.length&&jobLinks.length===1&&(!jobLinks[0].label||JOB_BUTTON.test(jobLinks[0].label)))usable.push({...jobLinks[0],label:''});
  const sourceItems=usable.length?usable:!linkedin?[messageLinks.find(link=>host(link.url)&&!/linkedin\.com$/.test(host(link.url)))||{url:null,label:''}]:[];
  const candidates=[];
  for(const source of sourceItems){
   const title=text(source.label||message.subject,300);if(!GP.test(title)&&source.label||hasExplicitForeignGPJobLocation(title))continue;
   let localBody=body;
-  const isolated=sourceItems.length>1||jobLabels.length>1,boundaries=jobLabels.length?jobLabels:sourceItems;
+  const isolated=Boolean(cards)||sourceItems.length>1||jobLabels.length>1,boundaries=jobLabels.length?jobLabels:sourceItems;
   if(isolated){const unique=source.label&&boundaries.filter(item=>item.label.toLowerCase()===source.label.toLowerCase()).length===1;const start=unique?body.toLowerCase().indexOf(source.label.toLowerCase()):-1;const ends=boundaries.filter(other=>other.label&&other.label.toLowerCase()!==source.label?.toLowerCase()).map(other=>body.toLowerCase().indexOf(other.label.toLowerCase(),Math.max(0,start+source.label.length))).filter(at=>at>start);localBody=start>=0?body.slice(start,ends.length?Math.min(...ends):body.length):source.label||'';}
-  const name=linkedin||isolated?clinicName({subject:source.label||'',plainBody:localBody,from:''},source.label):clinicName(message,source.label),sender=validContact(extractEmails(message.replyTo||message.from||'')[0]||''),fromDomain=from.split('@')[1]||'';
+  const name=linkedin||isolated?clinicName({subject:source.label||'',plainBody:localBody,from:''},source.label):clinicName(message,source.label),sender=validContact(extractEmails(message.replyTo||message.from||'')[0]||'');
   const stated=!linkedin&&localBody.match(/\b(?:send|email|forward|submit|contact|applications?|CV|resume)\b[^\n.!?]{0,100}\b([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})\b/i);
-  const direct=!linkedin&&!/\b(?:job alert|jobs for you|recommended jobs|newsletter|digest)\b/i.test(message.subject||'')?sender:null;
+  const direct=!linkedin&&!cards&&!/\b(?:job alert|jobs for you|recommended jobs|newsletter|digest)\b/i.test(message.subject||'')?sender:null;
   const recipient=validContact(stated?.[1]?.toLowerCase())||direct,sourceIncomplete=message.bodyTruncated===true||message.linksTruncated===true;
   const fit=fitSignals(localBody),receivedAt=date(message),closing=localBody.match(/\b(?:closing date|applications? close|deadline)\s*[:–—-]?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Za-z]+\s+\d{4})\b/i),closingDate=closing?Date.parse(closing[1]):NaN,closesAt=Number.isFinite(closingDate)?new Date(closingDate+DAY-1).toISOString():null,current=receivedAt>0&&receivedAt<=now+60000&&now-receivedAt<=MAX_AGE&&(!closesAt||Date.parse(closesAt)>now);
   candidates.push({key:source.url||'gmail:'+message.id,title:GP.test(title)?title:'General practitioner opportunity',clinicName:name,sourceUrl:source.url,publicJobLead:source.publicJobLead||buildMailPublicJobLead(source),sourceKind:linkedin?'linkedin_alert':recipient?'email_offer':'job_notice',sourceIncomplete,closesAt,recipient,contactBasis:recipient?{kind:stated?'private_email_stated_contact':'private_email_reply_address',gmailId:message.id,sourceUrl:null}:null,fit,receivedAt,notificationEligible:current&&!sourceIncomplete&&fit.level1!=='restricted'&&fit.sponsorship!=='restricted'&&fit.registration!=='restricted',gmailId:message.id,threadId:message.threadId,sourceText:localBody.slice(0,12000),clinicalFacts:clinicalFacts(localBody).filter(fact=>!linkedin||name&&fact.toLowerCase().includes(name.toLowerCase())),clinicalFactBasis:'private_email_statement',candidateHosts:[...new Set([host(source.url),!CONSUMER.test(fromDomain)&&!linkedin?fromDomain:null].filter(Boolean))],provenance:{gmailId:message.id,threadId:message.threadId,sourceUrl:source.url,kind:'private_email_statement',publicationVerified:false,sourceIncomplete}});

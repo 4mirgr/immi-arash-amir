@@ -152,7 +152,7 @@ async function collectOne(db,source,fetcher,remaining,now){
  try{
   validateSourceUrl(source.feedUrl,source);
   if(source.requiresRobots)await reviewedRobots(source,fetcher);
-  const headers={Accept:['bologna_rss','rural_ntphn_rss'].includes(source.adapter)?'application/rss+xml, application/xml':(['careerpages_public_html','rural_people_html'].includes(source.adapter)||source.adapter.startsWith('italy_')||source.adapter.startsWith('au_')||source.adapter.startsWith('gp_'))?'text/html':'application/json','User-Agent':source.requiresRobots?'MasirUniversityDiscovery/1.0':'MasirPublicSourceCollector/1.0'};
+  const headers={Accept:['bologna_rss','rural_ntphn_rss'].includes(source.adapter)?'application/rss+xml, application/xml':(['careerpages_public_html','rural_people_html','rural_ochre_html'].includes(source.adapter)||source.adapter.startsWith('italy_')||source.adapter.startsWith('au_')||source.adapter.startsWith('gp_'))?'text/html':'application/json','User-Agent':source.requiresRobots?'MasirUniversityDiscovery/1.0':'MasirPublicSourceCollector/1.0'};
   // Partial snapshots must fetch their next segment even when publisher ETag is unchanged.
   if(source.requestMethod!=='POST'&&!claim.record_cursor&&claim.etag&&claim.etag.length<1000&&!/[\r\n]/.test(claim.etag))headers['If-None-Match']=claim.etag;
   let response;try{response=await fetcher(source.feedUrl,{headers:{...headers,...(source.requestMethod==='POST'?{'Content-Type':'application/json'}:{})},...(source.requestMethod==='POST'?{method:'POST',body:JSON.stringify(source.requestBody)}:{}),redirect:'manual',signal:AbortSignal.timeout(15000)});}catch{fail('source_unavailable');}

@@ -79,6 +79,23 @@ test('official/unofficial and opportunity-type filters do not fabricate coverage
  assert.equal((await(await get(env,'/api/opportunities?types=scholarship')).json()).total,1);
  assert.equal((await get(env,'/api/opportunities?trust=trusted')).status,400);
 });
+test('GP/VMO listings and family physician registers remain searchable before pagination',async()=>{
+ const {env}=fixture();
+ const arash={userId:'synthetic-arash',profileId:'arash'};
+ await upsertOpportunityBatch(env.OPPORTUNITY_DB,source,[
+  record({externalId:'gp-vmo',title:'GP/VMO — Rural Health Service',summary:'Rural district hospital and primary care.'}),
+  record({externalId:'family-physician',title:'Family Physician — expressions of interest',kind:'employment_register'}),
+  record({externalId:'gp-nurse',title:'Practice Nurse (GP/VMO support)'}),
+  record({externalId:'nongp',title:'Non-clinical organisation clerk'}),
+ ],time);
+ const response=await get(env,'/api/opportunities?clinicalFocus=gp&limit=1',arash);
+ const first=await response.json();
+ assert.equal(first.total,2);
+ const [vacancy,register]=await Promise.all(['vacancy','employment_register'].map(async kind=>(await get(env,`/api/opportunities?clinicalFocus=gp&kind=${kind}&limit=1`,arash)).json()));
+ assert.equal(vacancy.opportunities[0].externalId,'gp-vmo');
+ assert.equal(register.opportunities[0].externalId,'family-physician');
+ assert.equal(register.opportunities[0].kind,'employment_register');
+});
 test('Italy is forcibly Amir-only even if server source requests both',async()=>{
  const {env}=fixture();await upsertOpportunityBatch(env.OPPORTUNITY_DB,source,[record()],time);
  await upsertOpportunityBatch(env.OPPORTUNITY_DB,italy,[record({externalId:'it1',country:'IT',state:'Lazio',url:'https://university.example.invalid/call/1',organization:'Synthetic Italian University',opportunityType:'scholarship'})],time);

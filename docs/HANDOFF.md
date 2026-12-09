@@ -1,6 +1,8 @@
 # Start here: project handoff
 
-Updated 2026-12-08 UTC. This recovery guide records project rules, architecture, public research and release evidence. Retrieve private state through each owner's authorized storage.
+Updated 2026-12-09 UTC. This recovery guide records project rules, architecture, public research and release evidence. Retrieve private state through each owner's authorized storage.
+
+The [December 9 career coverage audit](AUDIT-2026-12-09.fa.md) records Arash's Gmail consent interruption, the use of LinkedIn and SEEK alert cards, the local GP and backup-opportunity coverage, and the recurring Telegram panel digest.
 
 The [December 8 job-discovery audit](AUDIT-2026-12-08.fa.md) records the live Gmail and LinkedIn scope check, the missing location data in newsletter anchors, and the changes to private lead ingestion, filterable LinkedIn leads and employer research.
 

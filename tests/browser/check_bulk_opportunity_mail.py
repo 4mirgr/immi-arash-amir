@@ -17,7 +17,7 @@ server=ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,dire
 cv='11111111-1111-4111-8111-111111111111';cv2='22222222-2222-4222-8222-222222222222';preset='33333333-3333-4333-8333-333333333333';opp='opp_'+'a'*32
 clinic='Synthetic clinic provides community general practice and teaching.';strength='Synthetic own CV clinical experience and continuity of care.'
 body='Dear Practice Manager,\n\nI am a general practitioner with more than five years of clinical experience. This is synthetic text, not an actual application.\n\nSynthetic Coastal Practice provides community general practice and teaching. Its continuity of care and clinical team are relevant to my experience.\n\nMy synthetic own clinical experience would support the team.\n\nPlease let me know a convenient time to discuss how I can support your practice.\n\nKind regards,\nSynthetic Doctor'
-calls=[];posts=[];missing=[];policy={'ready':False};approvals=[];queue_rows={}
+calls=[];posts=[];missing=[];policy={'ready':False};approvals=[];queue_rows={};list_filters=[]
 fail_poll=False;reorder=False
 with sync_playwright() as p:
  b=p.chromium.launch(executable_path=shutil.which('chromium'),headless=True,args=['--no-sandbox']);page=b.new_page(viewport={'width':390,'height':900});errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.set_default_timeout(7000);page.clock.install()
@@ -26,7 +26,11 @@ with sync_playwright() as p:
   if method!='GET':posts.append((path,payload))
   if path=='/api/opportunities' and fail_poll:
    r.fulfill(status=503,json={'error':'temporary_network_issue'});return
-  if path=='/api/opportunities':data={'opportunities':[{'id':'opp_'+letter*32,'title':'General Practitioner — '+name,'organization':name,'state':'NSW' if letter=='a' else 'QLD','country':'AU','status':'open','kind':'vacancy','summary':'Synthetic clinical role.','url':'https://example.invalid/job/'+letter,'contactEvidence':[{'type':'email','value':'clinic@example.invalid'}],'gpApplicationPriority':{'tier':3,'stars':3,'label':'شواهد مرتبط برای بررسی'}} for letter,name in [('a','Synthetic Coastal Practice'),('b','Synthetic Rural Clinic')]],'total':2,'goalMode':'employment'}
+  if path=='/api/opportunities':
+   list_filters.append(q)
+   data={'opportunities':[{'id':'opp_'+letter*32,'title':'General Practitioner — '+name,'organization':name,'state':'NSW' if letter=='a' else 'QLD','country':'AU','status':'open','kind':'vacancy','summary':'Synthetic clinical role.','url':'https://example.invalid/job/'+letter,'contactEvidence':[{'type':'email','value':'clinic@example.invalid'}],'gpApplicationPriority':{'tier':3,'stars':3,'label':'شواهد مرتبط برای بررسی'}} for letter,name in [('a','Synthetic Coastal Practice'),('b','Synthetic Rural Clinic')]],'total':2,'goalMode':'employment'}
+   if q.get('kind')==['employment_register']:
+    data.update(opportunities=[{**data['opportunities'][1],'title':'GP expressions of interest','kind':'employment_register','status':'unknown'}],total=1)
   elif path=='/api/opportunities/sources':data={'sources':[],'automation':{'observed':True,'status':'completed','overdue':False}}
   elif path=='/api/cv/versions':data=[{'id':cv,'name':'Synthetic Current CV','isDefault':True},{'id':cv2,'name':'Synthetic Alternate CV','isDefault':False}]
   elif path=='/api/presets':data=[{'id':preset,'name':'GP B — Independent practice enquiry','subject':'Synthetic subject one','isDefault':True}]
@@ -64,6 +68,13 @@ with sync_playwright() as p:
 
  page.route('**/api/**',route)
  page.goto('http://127.0.0.1:'+str(server.server_port));page.locator('.arash-opportunity-row').first.wait_for()
+ assert list_filters[-1]['trust']==['all']
+ page.get_by_label('نوع فرصت',exact=True).select_option('employment_register')
+ expect(page.get_by_text('GP expressions of interest',exact=True)).to_be_visible()
+ assert list_filters[-1]['kind']==['employment_register'] and list_filters[-1]['offset']==['0']
+ assert not posts
+ page.get_by_label('نوع فرصت',exact=True).select_option('all')
+ expect(page.get_by_text('General Practitioner — Synthetic Coastal Practice',exact=True)).to_be_visible()
  assert page.get_by_role('checkbox',name='انتخاب این آگهی برای ارسال دسته‌ای').count()==2
  assert page.get_by_role('checkbox',name='انتخاب این آگهی برای ارسال دسته‌ای').evaluate_all('(nodes)=>nodes.every(node=>!node.checked)')
  page.get_by_role('checkbox',name='انتخاب موارد این صفحه برای ارسال دسته‌ای').check()

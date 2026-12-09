@@ -1,8 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {extractMailOpportunityCandidates} from '../cloud/mail-opportunities.mjs';
+import {extractMailOpportunityCandidates,isMailOpportunityMessage} from '../cloud/mail-opportunities.mjs';
 
 function digest(links,plainBody){return {id:'synthetic-digest',threadId:'synthetic-thread',direction:'received',labels:['INBOX'],dateTimestamp:Date.now(),from:'GP Alerts <alerts@medical.example.com.au>',subject:'Your GP job opportunities in Australia',plainBody,links};}
+test('a generic LinkedIn digest can qualify from the visible job card and keeps only Australian cards',async()=>{
+ const cards=[
+  {url:'https://www.linkedin.com/comm/jobs/view/12345/?trackingId=one',label:'General Practitioner — Harbour Medical Centre',jobLocation:'Perth, WA'},
+  {url:'https://www.linkedin.com/jobs/view/22222/',label:'General Practitioner — Locum Clinic'},
+  {url:'https://www.linkedin.com/jobs/view/33333/',label:'General Practitioner — United Kingdom'},
+  {url:'https://www.linkedin.com/jobs/view/44444/',label:'Registered Nurse — Sydney'},
+  {url:'https://www.linkedin.com/jobs/view/55555/',label:'General Practitioner — Sydney',quoted:true},
+  {url:'https://external.example.org/jobs/view/99999/',label:'General Practitioner — Sydney'},
+ ];
+ const mail={...digest(cards,'Here are the recommendations you requested. An unrelated role provides Level 1 supervision and visa sponsorship.'),from:'LinkedIn <jobalerts-noreply@linkedin.com>',subject:'New matches for you'};
+ assert.equal(isMailOpportunityMessage(mail),true);
+ const candidates=await extractMailOpportunityCandidates(mail);
+ assert.deepEqual(candidates.map(candidate=>candidate.sourceUrl),['https://www.linkedin.com/jobs/view/12345/']);
+ assert.equal(candidates[0].clinicName,'Harbour Medical Centre');
+ assert.equal(candidates[0].sourceKind,'linkedin_alert');
+ assert.deepEqual(candidates[0].publicJobLead.states,['WA']);
+ assert.equal(candidates[0].fit.level1,'unknown');
+ assert.equal(candidates[0].fit.sponsorship,'unknown');
+ assert.equal(candidates[0].recipient,null);
+ assert.equal(candidates[0].provenance.publicationVerified,false);
+ for(const change of [{subject:'Re: New matches for you'},{labels:['TRASH']},{from:'Unknown <alerts@external.example.org>'},{plainBody:'Please do not contact us.'}])assert.equal(isMailOpportunityMessage({...mail,...change}),false);
+ const vagueCard={url:'https://www.linkedin.com/jobs/view/12345/',label:'General Practitioner — act now'};
+ assert.equal(isMailOpportunityMessage({...mail,links:[vagueCard]}),false);
+});
+test('an Australian SEEK email can be discovered from its own job card without a GP subject',async()=>{
+ const url='https://email.s.seek.com.au/uni/ss/c/synthetic-opaque-link';
+ const mail={...digest([{url,label:'General Practitioner — chronic care and teaching',jobLocation:'Wagga Wagga, NSW'}],'Role recommendations are available.'),from:'SEEK <alerts@s.seek.com.au>',subject:'Recommended for you'};
+ const [candidate]=await extractMailOpportunityCandidates(mail);
+ assert.equal(candidate.sourceUrl,url);
+ assert.deepEqual(candidate.publicJobLead.localities,['Wagga Wagga']);
+ assert.equal(candidate.provenance.publicationVerified,false);
+ assert.equal(candidate.recipient,null);
+});
+test('a single generic LinkedIn job button can use clear GP and location text without confusing two job buttons',async()=>{
+ const button={url:'https://www.linkedin.com/jobs/view/12345/',label:'View job'};
+ const mail={...digest([button],'General Practitioner job in Perth, WA.'),from:'LinkedIn <jobs-noreply@linkedin.com>',subject:'General Practitioner role in Perth'};
+ const [candidate]=await extractMailOpportunityCandidates(mail);
+ assert.equal(candidate.sourceUrl,button.url);
+ assert.equal(candidate.title,mail.subject);
+ assert.equal(candidate.recipient,null);
+ assert.equal(candidate.publicJobLead,null);
+ assert.deepEqual(await extractMailOpportunityCandidates({...mail,links:[button,{...button,url:'https://www.linkedin.com/jobs/view/98765/'}]}),[]);
+});
 test('separate GP anchor headlines survive opaque newsletter links as private unverified leads',async()=>{
  const first={url:'https://mail.example.org/track/click?token=synthetic-one',label:'General Practitioner Sydney — mixed billing $450K'},second={url:'https://mail.example.org/track/click?token=synthetic-two',label:'General Practitioner Melbourne — teaching practice $350K'};
  const candidates=await extractMailOpportunityCandidates(digest([first,second],first.label+'\nDetails for the first role.\n'+second.label+'\nDetails for the second role.'));

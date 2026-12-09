@@ -25,6 +25,16 @@ test('daily-capped owners exit before public reads or repeated quota claims',asy
 
 test('Arash job alerts exclude academic opportunities even when shared AU scope allows viewing',async()=>{const f=fixture();enabled(f,'arash',23456);await upsertOpportunityBatch(f.env.OPPORTUNITY_DB,{id:'academic-au',name:'Synthetic University',country:'AU',state:'NSW',trust:'official',allowedHosts:['jobs.example.invalid']},[{externalId:'academic-1',title:'Health Research Fellow',url:'https://jobs.example.invalid/academic-1',opportunityType:'university'}],new Date(now).toISOString());assert.equal((await dispatch(f.env,f.fetcher,now+1000)).attempted,0);await seed(f,'AU',1);assert.equal((await dispatch(f.env,f.fetcher,now+1000)).attempted,1);});
 
+test('public employment registers are shown as reserve enquiries with an Arash panel action',async()=>{
+ const f=fixture();enabled(f,'arash',23456);
+ await upsertOpportunityBatch(f.env.OPPORTUNITY_DB,{id:'local-clinics',name:'Synthetic clinic',country:'AU',state:'VIC',trust:'official',allowedHosts:['jobs.example.invalid']},
+  [{externalId:'eoi-1',title:'Synthetic employer expression of interest',url:'https://jobs.example.invalid/eoi',opportunityType:'job',kind:'employment_register'}],new Date(now).toISOString());
+ assert.equal((await dispatch(f.env,f.fetcher,now+1000)).attempted,1);
+ const payload=JSON.parse(f.calls[0].options.body);
+ assert.match(payload.text,/گزینهٔ رزرو برای بررسی/);
+ assert.doesNotMatch(payload.text,/فرصت تازه در Masir/);
+ assert.equal(payload.reply_markup.inline_keyboard[0][0].url,'https://drgerami-md.ir/aus/');
+});
 
 test('inactive or unavailable membership skips automatic notifications before public opportunity reads',async()=>{for(const mode of ['inactive','unavailable','missing_config']){const f=fixture();enabled(f);if(mode==='missing_config')delete f.env.AUTOMATION_MEMBERSHIP_KEY;Object.defineProperty(f.env,'OPPORTUNITY_DB',{value:{prepare(){throw Error('Inactive owner must not read public candidates');}}});const guarded=async(url,options)=>{assert(url.includes('/rpc/immi_automation_owner_active'));if(mode==='unavailable')throw Error('Membership service unavailable');return Response.json(false);};const r=await dispatch(f.env,guarded,now+1000);assert.equal(r.attempted,0,mode);assert.equal(r.membershipSkipped,1,mode);assert.equal(f.calls.length,0,mode);assert.equal(f.db.prepare('SELECT count(*) n FROM telegram_notification_receipts').get().n,0,mode);}});
 

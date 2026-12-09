@@ -36,3 +36,22 @@ test('six-minute rotation reserves research and public turns without appending t
  assert.deepEqual(f.calls,['research','private','research','private','public']);
  const invalid=fixture();await runMailOpportunityNotificationCycle({}, {...invalid.options,now:NaN});assert.deepEqual(invalid.calls,[]);
 });
+test('a career digest has a bounded turn independent of the source-check queue',async()=>{
+ const f=fixture({status:'source_check_deferred',attempted:0});
+ const digest=async()=>{f.calls.push('digest');return {status:'sent',attempted:1};};
+ const result=await runMailOpportunityNotificationCycle({},{...f.options,now:300000,digest});
+ assert.equal(result.digest.status,'sent');
+ assert.deepEqual(f.calls,['digest']);
+ f.calls.length=0;
+ await runMailOpportunityNotificationCycle({},{...f.options,now:540000,digest});
+ assert.deepEqual(f.calls,['private']);
+ f.calls.length=0;
+ const idleDigest=async()=>{f.calls.push('digest');return {status:'idle',attempted:0};};
+ await runMailOpportunityNotificationCycle({},{...f.options,now:300000,digest:idleDigest});
+ assert.deepEqual(f.calls,['digest','private']);
+ f.calls.length=0;
+ const uncertainDigest=async()=>{f.calls.push('digest');throw Error('uncertain');};
+ const uncertain=await runMailOpportunityNotificationCycle({},{...f.options,now:300000,digest:uncertainDigest});
+ assert.equal(uncertain.digest.status,'outcome_unknown_no_retry');
+ assert.deepEqual(f.calls,['digest']);
+});

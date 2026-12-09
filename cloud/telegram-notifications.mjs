@@ -1,9 +1,10 @@
 // Explicitly linked private chats only. Public opportunities never contain mail/CV content.
 import {checkAutomationMembership} from './automation-membership.mjs';
-import {getOwnedMailOpportunityContext} from './mail-opportunities.mjs';
+import {getOwnedMailOpportunityContext,MAIL_OPPORTUNITY_NEW_SOURCE_SQL} from './mail-opportunities.mjs';
 import {MAIL_PUBLIC_EVIDENCE_MAX_AGE} from './mail-lead-discovery.mjs';
 const WEBHOOK_PATH='/api/telegram/webhook';
 const DEFAULT_WEBHOOK='https://immi-arash-amir.dr-gerami-md.workers.dev'+WEBHOOK_PATH;
+const CAREER_PANEL_URL='https://drgerami-md.ir/aus/';
 const DAILY_LIMIT=10,GLOBAL_RUN_LIMIT=3;
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const stmt=(db,sql,...args)=>db.prepare(sql).bind(...args);
@@ -26,11 +27,11 @@ function tehranParts(now){return Object.fromEntries(new Intl.DateTimeFormat('en-
 function createdDay(now){const p=tehranParts(now);return p.year+'-'+p.month+'-'+p.day;}
 export function telegramQuiet(row,now){const hour=Number(tehranParts(now).hour),start=row.quiet_start,end=row.quiet_end;return start===end?false:start<end?hour>=start&&hour<end:hour>=start||hour<end;}
 async function claim(env,row,eventKey,kind,now,limit=DAILY_LIMIT){return stmt(env.GOOGLE_DB,"INSERT INTO telegram_notification_receipts(id,owner_id,event_key,kind,status,created_at,created_day) SELECT ?,?,?,?,'sending',?,? WHERE (SELECT count(*) FROM telegram_notification_receipts WHERE owner_id=? AND created_day=?)<? ON CONFLICT(owner_id,event_key) DO NOTHING RETURNING *",crypto.randomUUID(),row.owner_id,eventKey,kind,now,createdDay(now),row.owner_id,createdDay(now),limit).first();}
-async function sendClaim(env,row,receipt,text,fetcher,automatic=false,buttonUrl=null){
+async function sendClaim(env,row,receipt,text,fetcher,automatic=false,buttonUrl=null,buttonLabel='بازکردن همین موقعیت در پنل'){
  const current=await account(env,row.owner_id);let status='delivery_unknown',messageId=null;
  if(!current||current.chat_id!==row.chat_id||current.profile_id!==row.profile_id||!['amir','arash'].includes(current.profile_id)||!current.enabled||current.updated_at!==row.updated_at)status='cancelled';
  else if(automatic&&!(await checkAutomationMembership(env,row.owner_id,row.profile_id,fetcher)).active)status='cancelled';
- else{try{const result=await provider(env,'sendMessage',{chat_id:row.chat_id,text:(current.profile_id==='arash'?'دکتر آرش انتظار عزیز،':'دکتر امیر هوشنگ گرامی عزیز،')+'\n'+text,link_preview_options:{is_disabled:true},protect_content:true,...(buttonUrl?{reply_markup:{inline_keyboard:[[{text:'بازکردن همین موقعیت در پنل',url:buttonUrl}]]}}:{})},fetcher);if(result.ok&&Number.isSafeInteger(result.result?.message_id)){status='sent';messageId=result.result.message_id;}else if(result.status>=400&&result.status<500){status='failed';if(result.status===403)await stmt(env.GOOGLE_DB,'UPDATE telegram_accounts SET enabled=0,updated_at=? WHERE owner_id=? AND chat_id=?',Date.now(),row.owner_id,row.chat_id).run();}}catch{/* Unknown acceptance is terminal; there is no automatic retry. */}}
+ else{try{const result=await provider(env,'sendMessage',{chat_id:row.chat_id,text:(current.profile_id==='arash'?'دکتر آرش انتظار عزیز،':'دکتر امیر هوشنگ گرامی عزیز،')+'\n'+text,link_preview_options:{is_disabled:true},protect_content:true,...(buttonUrl?{reply_markup:{inline_keyboard:[[{text:buttonLabel,url:buttonUrl}]]}}:{})},fetcher);if(result.ok&&Number.isSafeInteger(result.result?.message_id)){status='sent';messageId=result.result.message_id;}else if(result.status>=400&&result.status<500){status='failed';if(result.status===403)await stmt(env.GOOGLE_DB,'UPDATE telegram_accounts SET enabled=0,updated_at=? WHERE owner_id=? AND chat_id=?',Date.now(),row.owner_id,row.chat_id).run();}}catch{/* Unknown acceptance is terminal; there is no automatic retry. */}}
  try{await stmt(env.GOOGLE_DB,"UPDATE telegram_notification_receipts SET status=?,telegram_message_id=? WHERE id=? AND owner_id=? AND status='sending'",status,messageId,receipt.id,row.owner_id).run();}catch{status='delivery_unknown';}
  return {id:receipt.id,status};
 }
@@ -123,18 +124,94 @@ export async function handleTelegramWebhook(request,env){
   await stmt(env.GOOGLE_DB,"INSERT INTO telegram_accounts(owner_id,profile_id,chat_id,enabled,enabled_since,quiet_start,quiet_end,linked_at,updated_at) VALUES(?,?,?,0,NULL,22,8,?,?) ON CONFLICT(owner_id) DO UPDATE SET profile_id=excluded.profile_id,chat_id=excluded.chat_id,enabled=0,enabled_since=NULL,linked_at=excluded.linked_at,updated_at=excluded.updated_at",pending.owner_id,pending.profile_id,chat,now,now).run();return json({accepted:true,linked:true,messagesSent:false});
  }catch(error){return json({error:error instanceof TelegramError?error.code:'telegram_webhook_failed'},error instanceof TelegramError?error.status:500);}
 }
-function opportunityText(row){let data={};try{data=JSON.parse(row.data);}catch{}const organization=typeof data.organization==='string'?data.organization:'';const clean=v=>String(v||'').replace(/[\u0000-\u001f]/g,' ').slice(0,400);let url='';try{const u=new URL(row.url);if(u.protocol==='https:'&&!u.username&&!u.password)url=u.href;}catch{}return ['فرصت تازه در Masir',clean(row.title),organization?clean(organization):'',clean(row.country)+' · '+clean(row.state),row.closing_at?'مهلت منبع: '+clean(row.closing_at):'مهلت نامشخص؛ نیازمند بررسی',url].filter(Boolean).join('\n').slice(0,3500);}
+function opportunityText(row){let data={};try{data=JSON.parse(row.data)||{};}catch{}const organization=typeof data.organization==='string'?data.organization:'';const clean=v=>String(v||'').replace(/[\u0000-\u001f]/g,' ').slice(0,400);let url='';try{const u=new URL(row.url);if(u.protocol==='https:'&&!u.username&&!u.password)url=u.href;}catch{}return [data.kind==='employment_register'?'گزینهٔ رزرو برای بررسی · ثبت علاقه‌مندی به همکاری':'فرصت تازه در Masir',clean(row.title),organization?clean(organization):'',clean(row.country)+' · '+clean(row.state),row.closing_at?'مهلت منبع: '+clean(row.closing_at):'مهلت نامشخص؛ نیازمند بررسی',url].filter(Boolean).join('\n').slice(0,3500);}
 export async function dispatchTelegramNotifications(env,fetcher=fetch,now=Date.now()){
  if(!env.TELEGRAM_BOT_TOKEN||!env.TELEGRAM_WEBHOOK_SECRET)return {configured:false,attempted:0};
  try{config(env);}catch{return {configured:false,attempted:0};}if(!env.OPPORTUNITY_DB)return {configured:true,attempted:0,status:'public_sources_missing'};
  const publicLimit=row=>env.MAIL_OPPORTUNITY_ALERTS_ENABLED==='true'&&row.profile_id==='arash'?DAILY_LIMIT-3:DAILY_LIMIT;
  const accounts=(await all(env.GOOGLE_DB,'SELECT a.*,(SELECT count(*) FROM telegram_notification_receipts r WHERE r.owner_id=a.owner_id AND r.created_day=?) AS today_count FROM telegram_accounts a WHERE a.enabled=1 AND a.enabled_since IS NOT NULL ORDER BY COALESCE(a.last_dispatch_at,0),a.owner_id LIMIT 2',createdDay(now))).filter(row=>['amir','arash'].includes(row.profile_id)&&row.today_count<publicLimit(row)&&!telegramQuiet(row,now));
  const queues=[];let membershipSkipped=0;
- for(const row of accounts){if(!(await checkAutomationMembership(env,row.owner_id,row.profile_id,fetcher)).active){membershipSkipped++;continue;}const sent=await all(env.GOOGLE_DB,"SELECT event_key FROM telegram_notification_receipts WHERE owner_id=? AND kind='opportunity' AND created_at>=? LIMIT 200",row.owner_id,now-8*86400000);const excluded=sent.map(r=>r.event_key.slice('opportunity:'.length));const since=new Date(Math.max(Date.parse(row.enabled_since),now-7*86400000)).toISOString();const editions=await all(env.OPPORTUNITY_DB,"SELECT * FROM opportunity_editions WHERE first_seen_at>=? AND first_seen_at<=? AND status NOT IN ('closed','source_removed') AND (closing_at IS NULL OR closing_at>?) AND (published_at IS NULL OR published_at<=?) AND id NOT IN (SELECT value FROM json_each(?)) AND (?<>'arash' OR opportunity_type='job') AND ((country='AU' AND profile_scope='both') OR (?='amir' AND country='IT' AND profile_scope='amir')) ORDER BY first_seen_at,id LIMIT 10",since,new Date(now).toISOString(),new Date(now).toISOString(),new Date(now).toISOString(),JSON.stringify(excluded),row.profile_id,row.profile_id);queues.push({row,editions});}
+ for(const row of accounts){if(!(await checkAutomationMembership(env,row.owner_id,row.profile_id,fetcher)).active){membershipSkipped++;continue;}const sent=await all(env.GOOGLE_DB,"SELECT event_key FROM telegram_notification_receipts WHERE owner_id=? AND event_key GLOB 'opportunity:*' AND created_at>=? LIMIT 200",row.owner_id,now-8*86400000);const excluded=sent.map(r=>r.event_key.slice('opportunity:'.length));const since=new Date(Math.max(Date.parse(row.enabled_since),now-7*86400000)).toISOString();const editions=await all(env.OPPORTUNITY_DB,"SELECT * FROM opportunity_editions WHERE first_seen_at>=? AND first_seen_at<=? AND status NOT IN ('closed','source_removed') AND (closing_at IS NULL OR closing_at>?) AND (published_at IS NULL OR published_at<=?) AND id NOT IN (SELECT value FROM json_each(?)) AND (?<>'arash' OR opportunity_type='job') AND ((country='AU' AND profile_scope='both') OR (?='amir' AND country='IT' AND profile_scope='amir')) ORDER BY first_seen_at,id LIMIT 10",since,new Date(now).toISOString(),new Date(now).toISOString(),new Date(now).toISOString(),JSON.stringify(excluded),row.profile_id,row.profile_id);queues.push({row,editions});}
  let attempted=0,claimChecks=0;const receipts=[],touched=new Set();
- for(let pass=0;pass<10&&claimChecks<GLOBAL_RUN_LIMIT;pass++)for(const queue of queues){if(claimChecks>=GLOBAL_RUN_LIMIT)break;const edition=queue.editions[pass];if(!edition)continue;claimChecks++;const receipt=await claim(env,queue.row,'opportunity:'+edition.id,'opportunity',now,publicLimit(queue.row));if(!receipt)continue;attempted++;receipts.push(await sendClaim(env,queue.row,receipt,opportunityText(edition),fetcher,true));touched.add(queue.row.owner_id);}
+ for(let pass=0;pass<10&&claimChecks<GLOBAL_RUN_LIMIT;pass++)for(const queue of queues){if(claimChecks>=GLOBAL_RUN_LIMIT)break;const edition=queue.editions[pass];if(!edition)continue;claimChecks++;const receipt=await claim(env,queue.row,'opportunity:'+edition.id,'opportunity',now,publicLimit(queue.row));if(!receipt)continue;attempted++;receipts.push(await sendClaim(env,queue.row,receipt,opportunityText(edition),fetcher,true,queue.row.profile_id==='arash'?CAREER_PANEL_URL:null,'بازکردن پنل کاریابی'));touched.add(queue.row.owner_id);}
  for(const id of touched)await stmt(env.GOOGLE_DB,'UPDATE telegram_accounts SET last_dispatch_at=? WHERE owner_id=?',now,id).run();
  return {configured:true,attempted,receipts,membershipSkipped,scope:'new_public_opportunities_only'};
+}
+
+const CAREER_DIGEST_KEY='career_panel_digest:';
+const DAY_MS=86400000;
+const DIGEST_LOOKBACK_MS=2*DAY_MS;
+const DIGEST_MAX_COUNT=101;
+const DIGEST_PUBLIC_EDITIONS=640;
+const displayDigestCount=value=>value>=DIGEST_MAX_COUNT?'بیش از ۱۰۰':new Intl.NumberFormat('fa-IR').format(value);
+
+async function careerDigestText(env,row,now){
+ const db=env.GOOGLE_DB,ownerId=row.owner_id,secondary=ownerId+':secondary';
+ const since=Math.max(Date.parse(row.enabled_since),now-DIGEST_LOOKBACK_MS,row.last_digest_at??0);
+ const sinceISO=new Date(since).toISOString(),nowISO=new Date(now).toISOString();
+ const available=new Set((await all(db,"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('google_accounts','private_mail_opportunities','clinic_bank_leads')")).map(entry=>entry.name));
+ const mailData="CASE WHEN json_valid(o.data_json) THEN o.data_json ELSE '{}' END";
+ const sources=await Promise.allSettled([
+  available.has('google_accounts')&&available.has('private_mail_opportunities')?stmt(db,`SELECT count(*) AS total,sum(is_linkedin) AS linkedin FROM (
+   SELECT json_extract(${mailData},'$.sourceKind')='linkedin_alert' AS is_linkedin
+   FROM google_accounts g CROSS JOIN private_mail_opportunities o
+   ON o.owner_id=g.owner_id AND o.google_sub=g.google_sub AND o.profile_id=g.profile_id
+   WHERE g.owner_id IN (?,?) AND g.profile_id='arash' AND g.status='connected' AND o.root_owner_id=?
+   AND o.status IN ('suggested','reviewed') AND o.read_at IS NULL AND ${MAIL_OPPORTUNITY_NEW_SOURCE_SQL}
+   AND o.created_at>=? AND o.created_at<? AND o.received_at>=? AND o.received_at<=?
+   AND coalesce(json_extract(${mailData},'$.publicationClosed'),0)=0
+   AND (json_extract(${mailData},'$.closesAt') IS NULL OR julianday(json_extract(${mailData},'$.closesAt'))>julianday(?))
+   ORDER BY o.received_at DESC,o.id LIMIT ?)`,ownerId,secondary,ownerId,since,now,now-DIGEST_LOOKBACK_MS,now,nowISO,DIGEST_MAX_COUNT).first():null,
+  available.has('google_accounts')?all(db,"SELECT status FROM google_accounts WHERE owner_id IN (?,?) AND profile_id='arash'",ownerId,secondary):[],
+  env.OPPORTUNITY_DB?stmt(env.OPPORTUNITY_DB,`SELECT count(*) AS total,sum(is_reserve) AS reserve FROM (
+   SELECT CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='employment_register' ELSE 0 END AS is_reserve
+   FROM opportunity_editions NOT INDEXED
+   WHERE rowid>(SELECT max(rowid)-? FROM opportunity_editions)
+   AND country='AU' AND profile_scope='both' AND opportunity_type='job'
+   AND status IN ('open','unknown') AND first_seen_at>=? AND first_seen_at<?
+   AND (closing_at IS NULL OR closing_at>?) AND (published_at IS NULL OR published_at<=?)
+   ORDER BY rowid DESC LIMIT ?)`,DIGEST_PUBLIC_EDITIONS,sinceISO,nowISO,nowISO,nowISO,DIGEST_MAX_COUNT).first():null,
+  available.has('clinic_bank_leads')?stmt(db,`SELECT count(*) AS total FROM (
+   SELECT id FROM clinic_bank_leads WHERE owner_id=? AND profile_id='arash'
+   AND status IN ('public_contacts_found','public_page_read') AND read_at>=? AND read_at<?
+   AND last_success_at>=? AND last_success_at<? AND (created_at>=? OR new_email_count>0)
+   ORDER BY read_at DESC,id LIMIT ?)`,ownerId,sinceISO,nowISO,sinceISO,nowISO,sinceISO,DIGEST_MAX_COUNT).first():null,
+ ]);
+ const [mail,accounts,publicJobs,clinics]=sources.map(result=>result.status==='fulfilled'?result.value:null);
+ const lines=[];
+ if(mail?.total)lines.push(displayDigestCount(mail.total)+' سرنخ تازه و خوانده‌نشده در بخش مکاتبات'+(mail.linkedin?'، شامل '+displayDigestCount(mail.linkedin)+' سرنخ از هشدارهای LinkedIn':'')+'.');
+ if(publicJobs?.total)lines.push(displayDigestCount(publicJobs.total)+' مورد تازه از منابع استخدام استرالیا'+(publicJobs.reserve?'، شامل '+displayDigestCount(publicJobs.reserve)+' مسیر ابراز علاقه برای بررسی':'')+'.');
+ if(clinics?.total)lines.push('در بانک مراکز، شواهد عمومی '+displayDigestCount(clinics.total)+' گزینهٔ پشتیبان تازه بررسی یا تکمیل شده است.');
+ if(accounts?.some(item=>item.status==='reconnect_required'))lines.push('برای ادامه دریافت ایمیل‌ها، در تنظیمات پنل اتصال Gmail را دوباره تأیید کنید.');
+ const regularReminderDue=sources.every(result=>result.status==='fulfilled')&&now-Math.max(Date.parse(row.enabled_since),row.last_digest_at??0)>=7*DAY_MS;
+ if(!lines.length&&!regularReminderDue)return null;
+ return ['مرور کوتاه پنل کاریابی',...lines,'لطفاً وارد پنل شوید و بخش «همهٔ سرنخ‌ها» و «رصد فرصت‌ها» را بررسی کنید.'].join('\n');
+}
+
+/** General panel reminder. Individual ready-letter alerts stay independently verified. */
+export async function dispatchArashCareerDigest(env,{fetcher=fetch,now=Date.now()}={}){
+ const idle=status=>({attempted:0,status});
+ if(env.MAIL_OPPORTUNITY_ALERTS_ENABLED!=='true')return idle('disabled');
+ if(!Number.isSafeInteger(now)||now<0||now>8640000000000000)return idle('invalid_scheduled_time');
+ let cfg;try{cfg=config(env);}catch{return idle('setup_required');}
+ const db=env.GOOGLE_DB,eventKey=CAREER_DIGEST_KEY+createdDay(now);
+ const row=await stmt(db,`SELECT a.*,(SELECT r.created_at FROM telegram_notification_receipts r WHERE r.owner_id=a.owner_id
+  AND r.event_key>=? AND r.event_key<? ORDER BY r.event_key DESC LIMIT 1) AS last_digest_at
+  FROM telegram_accounts a WHERE a.profile_id='arash' AND a.enabled=1 AND a.enabled_since IS NOT NULL
+  AND NOT EXISTS(SELECT 1 FROM telegram_notification_receipts r WHERE r.owner_id=a.owner_id AND r.event_key=?)
+  AND (SELECT count(*) FROM telegram_notification_receipts r WHERE r.owner_id=a.owner_id AND r.created_day=?)<?
+  ORDER BY a.owner_id LIMIT 1`,CAREER_DIGEST_KEY,'career_panel_digest;',eventKey,createdDay(now),DAILY_LIMIT).first();
+ const enabledAt=Date.parse(row?.enabled_since);
+ if(!row||!Number.isFinite(enabledAt)||enabledAt>now||telegramQuiet(row,now))return idle('idle');
+ const bot=await stmt(db,"SELECT identity_hash,registration_hash FROM telegram_bot_state WHERE id='bot'").first();
+ if(!bot||bot.identity_hash!==await hash(env.TELEGRAM_BOT_TOKEN)||bot.registration_hash!==await registrationHash(env,cfg.webhook))return idle('bot_verification_required');
+ if(!(await checkAutomationMembership(env,row.owner_id,'arash',fetcher)).active)return idle('membership_unavailable');
+ const text=await careerDigestText(env,row,now);
+ if(!text)return idle('idle');
+ const receipt=await claim(env,row,eventKey,'opportunity',now);
+ if(!receipt)return idle('claim_not_acquired');
+ const result=await sendClaim(env,row,receipt,text,fetcher,true,CAREER_PANEL_URL,'بازکردن پنل کاریابی');
+ return {attempted:1,status:result.status,receipt:result,scope:'arash_career_panel_digest',automaticEmailSending:false};
 }
 
 const MAIL_ALERT_COOLDOWN=15*60000,MAIL_ALERT_WINDOW=14*86400000;
@@ -145,7 +222,7 @@ function privateMailLink(row){
  if(!mailOpportunityId(row.id))return null;
  const secondary=row.owner_id===row.root_owner_id+':secondary';
  if(row.owner_id!==row.root_owner_id&&!secondary)return null;
- const url=new URL('https://drgerami-md.ir/aus/');
+ const url=new URL(CAREER_PANEL_URL);
  url.searchParams.set('mailOpportunity',row.id);url.searchParams.set('mailbox',secondary?'secondary':'primary');return url.href;
 }
 export function mailOpportunityAlertText(row){

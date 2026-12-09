@@ -24,6 +24,20 @@ test('received GP opportunities are private findings; Sent, non-medical, quoted,
  assert.equal((await extractMailOpportunityCandidates(message('m1'))).length,1);
  for(const m of [message('sent',{raw:{labelIds:['SENT']}}),message('spam',{raw:{labelIds:['SPAM']}}),message('draft',{raw:{labelIds:['DRAFT']}}),message('notjob',{subject:'Clinical case conference',body:'A general practitioner from Australia discusses wound care.'}),message('uk',{from:'manager@practice.example.invalid',subject:'GP vacancy',body:'General Practitioner job available in London, United Kingdom.'}),message('quoted',{subject:'Thanks',body:'Thank you.\n\nOn Monday, Synthetic Applicant wrote:\n> General Practitioner position in Australia.\n> A GP job is available at Harbour Medical Centre.'})])assert.equal((await extractMailOpportunityCandidates(m)).length,0,m.id);
 });
+test('a direct .au clinic invitation to send a CV for GP supervision is retained without job-alert language',async()=>{
+ const direct=message('rural-cv-request',{from:'Harbour Medical Centre <manager@harbour.au>',subject:'GP supervision at Harbour Medical Centre',body:'Level 1 supervision is available. Could you send us your CV?'});
+ const [lead]=await extractMailOpportunityCandidates(direct,{now});
+ assert.equal(lead?.clinicName,'Harbour Medical Centre');
+ assert.equal(lead.sourceKind,'email_offer');
+ assert.equal(lead.recipient,'manager@harbour.au');
+ assert.equal(lead.provenance.publicationVerified,false);
+ assert.equal((await prepareMailOpportunityDraft(lead,writing,{now})).readyForReview,false);
+ for(const row of [
+  message('lecture',{from:'Course <admin@training.au>',subject:'GP supervision webinar',body:'Join our webinar on GP supervision. Could you send us your registration form?'}),
+  message('declined',{from:'Harbour Medical Centre <manager@harbour.au>',subject:'Re: GP Application – Harbour Medical Centre',body:'Could you send us your CV again? Level 1 supervision is available.'}),
+  message('stop',{from:'Harbour Medical Centre <manager@harbour.au>',subject:'General Practitioner enquiry',body:'Could you send us your CV? Please stop contacting us.'}),
+ ])assert.deepEqual(await extractMailOpportunityCandidates(row,{now}),[],row.id);
+});
 test('automatic acknowledgements and GP application replies stay in correspondence rather than becoming new vacancies',async()=>{
  for(const subject of ['Automatic reply: GP Application – Harbour Medical Centre','Re: Out of Office: GP Application – Harbour Medical Centre','Re: GP Application – Harbour Medical Centre','RE: General Practitioner application – Harbour Medical Centre'])assert.deepEqual(await extractMailOpportunityCandidates(message('reply',{subject})),[]);
  assert.equal((await extractMailOpportunityCandidates(message('offer',{subject:'General Practitioner position at Harbour Medical Centre'}))).length,1);
@@ -39,6 +53,17 @@ test('LinkedIn digest creates separate GP job candidates and ignores no-reply as
  const m=message('digest',{from:'LinkedIn <jobs-noreply@linkedin.com>',subject:'Jobs for you in Australia',body:'General Practitioner jobs in Australia. Multiple job opportunities.'});
  m.links=[{url:'https://www.linkedin.com/comm/jobs/view/12345?trackingId=one',label:'General Practitioner — Harbour Medical Centre'},{url:'https://www.linkedin.com/jobs/view/98765?trk=email',label:'General Practitioner — Coast Medical Centre'},{url:'https://www.linkedin.com/jobs/view/33333/',label:'Registered Nurse'},{url:'https://www.linkedin.com/jobs/view/22222/',label:'General Practitioner — Quoted Medical Centre',quoted:true},{url:'https://www.linkedin.com/notifications/',label:'Manage preferences'}];
  const candidates=await extractMailOpportunityCandidates(m);assert.equal(candidates.length,2);assert.deepEqual(candidates.map(x=>x.sourceUrl),['https://www.linkedin.com/jobs/view/12345/','https://www.linkedin.com/jobs/view/98765/']);assert(candidates.every(x=>x.recipient===null));assert(candidates.every(x=>x.sourceKind==='linkedin_alert'));assert(candidates.every(x=>x.clinicalFacts.length===0));
+});
+test('a card-only LinkedIn lead reaches the owner’s research list without enabling a ready-letter alert',async()=>{
+ const f=fixture(),m=message('html-card',{from:'LinkedIn <jobalerts-noreply@linkedin.com>',subject:'See your latest recommendations',body:'The roles you asked to see are available.'});
+ m.links=[{url:'https://www.linkedin.com/jobs/view/12345/',label:'General Practitioner — Harbour Medical Centre',jobLocation:'Perth, WA'}];
+ const queued=await ingestMailOpportunities(f.env,f.primary,[m],f.identity,{now,deferProcessing:true});
+ assert.equal(queued.queued,1);
+ const processed=await processMailOpportunityInputs(f.env,f.primary,f.identity,{now,writingContext:writing});assert.equal(processed.processed,1);
+ const call=context=>handleMailOpportunitiesRequest(new Request('https://workspace.example/api/google/mail-opportunities?bucket=research&source=linkedin'),f.env,context);
+ const own=await(await call(f.primary)).json(),other=await(await call(f.other)).json();
+ assert.equal(own.totalMatching,1);assert.equal(own.items[0].sourceKind,'linkedin_alert');assert.equal(own.items[0].draft.readyForReview,false);assert.equal(own.items[0].notificationEligible,false);
+ assert.deepEqual(other.items,[]);
 });
 test('a private email remains a lead; verified public clinic facts and matching own CV produce the reviewed four-paragraph letter',async()=>{
  const lead=(await extractMailOpportunityCandidates(message('ready')))[0],unverified=await prepareMailOpportunityDraft(lead,writing,{now});assert.equal(unverified.readyForReview,false);assert(unverified.missing.includes('public_employer_verification_required'));

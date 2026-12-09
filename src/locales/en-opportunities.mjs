@@ -712,6 +712,7 @@ export const EN_OPPORTUNITIES = Object.freeze({
   "شبکهٔ اجتماعی عمومی": "Public social network",
   "دولتی و رسمی": "Government and official",
   "آگهی استخدام": "Job advertisement",
+  "گزینه‌های رزرو و ثبت علاقه‌مندی": "Backup options and expressions of interest",
   "کلینیک‌های محلی": "Local clinics",
   "سوپروایزر و آموزش GP": "GP supervision and training",
   "پست‌های عمومی LinkedIn": "Public LinkedIn posts",

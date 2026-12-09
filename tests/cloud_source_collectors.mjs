@@ -19,7 +19,7 @@ function fetchFixture(log=[]){return async(url,options)=>{log.push({url,options}
 
 test('registry covers all Australian jurisdictions honestly and Italy only Amir',()=>{
  assert.deepEqual([...new Set(SOURCE_REGISTRY.filter(s=>s.country==='AU'&&s.state!=='UNKNOWN').map(s=>s.state))].sort(),['ACT','NSW','NT','QLD','SA','TAS','VIC','WA']);
- assert.equal(SOURCE_REGISTRY.filter(s=>s.executable).length,42);
+ assert.equal(SOURCE_REGISTRY.filter(s=>s.executable).length,44);
  assert(SOURCE_REGISTRY.filter(s=>s.country==='IT').every(s=>s.profileScope==='amir'));
  assert(SOURCE_REGISTRY.filter(s=>!s.executable).every(s=>s.reason&&s.configurationStatus!=='executable'));
 });
@@ -43,19 +43,28 @@ test('Bologna RSS imports unknown deadline and stable URL-hash identity',async()
 });
 test('bounded three-source rotation, storage scope, and conditional ETags work',async()=>{
  const {db,env}=fixture(),log=[];
- let receipt=await collectRegisteredSources(env,fetchFixture(log));assert.equal(log.length,3);assert.equal(receipt.sources.length,3);assert(receipt.imported<=100);
+ const fixtureFetch=fetchFixture(log);
+ const fetcher=(url,options)=>{
+  if(!url.startsWith('https://ochrehealth.com.au/'))return fixtureFetch(url,options);
+  log.push({url,options});
+  if(url.endsWith('/robots.txt'))return new Response('User-agent: *\nDisallow: /apply');
+  assert.equal(options.headers.Accept,'text/html');
+  return new Response('<html><article class="article-box"><div class="article-meta">Cooma, NSW</div><h3><a href="https://ochrehealth.com.au/gp-jobs/synthetic-gp/">Synthetic GP role</a></h3><p>Published requirements.</p></article></html>',{headers:{etag:'"ochre"'}});
+ };
+ let receipt=await collectRegisteredSources(env,fetcher);assert.equal(log.length,3);assert.equal(receipt.sources.length,3);assert(receipt.imported<=100);
  assert(log.every(v=>v.options.redirect==='manual'&&v.options.signal));
  await collectRegisteredSources(env,fetchFixture(log));assert.equal(log.length,6,'next invocation visits next three sources');
  await collectRegisteredSources(env,fetchFixture(log));assert.equal(log.length,9,'third invocation visits remaining three sources');
  await collectRegisteredSources(env,fetchFixture(log));assert.equal(log.length,12,'fourth invocation reaches new rural sources');
- await collectRegisteredSources(env,fetchFixture(log));assert.equal(log.length,15,'fifth invocation reaches Italy call streams');
- await collectRegisteredSources(env,fetchFixture(log));assert.equal(log.length,18,'sixth invocation reaches remaining official sources');
+ await collectRegisteredSources(env,fetcher);assert.equal(log.length,16,'fifth invocation includes the Ochre robots check');
+ await collectRegisteredSources(env,fetchFixture(log));assert.equal(log.length,19,'sixth invocation reaches remaining official sources');
  db.exec("UPDATE source_collector_state SET position=0");
  const it=JSON.parse(db.prepare("SELECT data FROM opportunity_editions WHERE country='IT' LIMIT 1").get().data);assert.equal(it.profileScope,'amir');assert.equal(it.status,'unknown');
  db.exec('UPDATE registered_source_checks SET next_check_at=0');
  const conditional=[];await collectRegisteredSources(env,async(url,options)=>{conditional.push(options);return new Response(null,{status:304});});
  assert(conditional.every(o=>o.headers['If-None-Match']));
  assert.equal(db.prepare('SELECT count(*) n FROM opportunity_editions').get().n,15);
+ assert.equal(db.prepare("SELECT count(*) n FROM opportunity_editions WHERE source_id='ochre-health-public-gp'").get().n,1);
 });
 test('source errors preserve previous snapshot and use cooldown',async()=>{
  const {db,env}=fixture();await collectRegisteredSources(env,fetchFixture());const before=db.prepare('SELECT count(*) n FROM opportunity_editions').get().n;
