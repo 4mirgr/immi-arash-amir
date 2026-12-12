@@ -10,3 +10,16 @@ test('public inference uses no private data and hard caps all attempts to four p
 test('failed or invented AI output consumes reserved budget without becoming contact facts',async()=>{const {db,env}=fixture();env.AI.run=async()=>({response:JSON.stringify({quotes:['This new contact was invented by the model.']})});const result=await dispatchPublicDiscoveryAI(env);assert.equal(result.budgetReserved,true);assert.equal(db.prepare("SELECT count(*) n FROM public_page_enrichment WHERE json_extract(data,'$.ai') IS NOT NULL").get().n,0);assert.equal(db.prepare("SELECT status FROM public_discovery_ai_runs").get().status,'failed');});
 test('a read changed while the model runs cannot receive stale AI evidence',async()=>{const {db,env}=fixture();env.AI.run=async()=>{db.exec("UPDATE public_page_queue SET status='fetch_failed'");return {response:JSON.stringify({quotes:[quote]})};};await dispatchPublicDiscoveryAI(env);assert.equal(db.prepare("SELECT count(*) n FROM public_page_enrichment WHERE json_extract(data,'$.ai') IS NOT NULL").get().n,0);});
 test('disabled inference does not read storage or invoke a model',async()=>{const result=await dispatchPublicDiscoveryAI({PUBLIC_DISCOVERY_AI_ENABLED:'false',get OPPORTUNITY_DB(){throw Error();}});assert.deepEqual(result,{enabled:false,processed:0});});
+
+test('after four attempts the public corpus is skipped until the next UTC day',async()=>{
+ const {db,env}=fixture(),now=Date.now();
+ for(let n=0;n<4;n++)assert.equal((await dispatchPublicDiscoveryAI(env,now)).processed,1);
+ // The candidate ranking expression inspects every eligible text using instr.
+ // Instrument the SQLite function, without changing production SQL or fixtures.
+ let scans=0;
+ db.function('instr',(value,phrase)=>{scans++;return value.indexOf(phrase)+1;});
+ for(let n=0;n<12;n++)assert.equal((await dispatchPublicDiscoveryAI(env,now)).budgetLimited,true);
+ assert.equal(scans,0);
+ assert.equal((await dispatchPublicDiscoveryAI(env,now+86400000)).processed,1);
+ assert(scans>0);
+});

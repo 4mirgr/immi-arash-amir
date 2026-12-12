@@ -10,8 +10,24 @@ export function verifiedSelection(response,text){
 export async function dispatchPublicDiscoveryAI(env,now=Date.now()){
  if(env.PUBLIC_DISCOVERY_AI_ENABLED!=='true'||env.AI_ENABLED!=='true'||typeof env.AI?.run!=='function'||!env.OPPORTUNITY_DB)return {enabled:false,processed:0};
  const db=env.OPPORTUNITY_DB,at=new Date(now).toISOString(),day=at.slice(0,10);
- const row=await db.prepare(`SELECT c.page_id,c.read_at,c.text,q.country FROM public_page_content c JOIN public_page_queue q ON q.id=c.page_id JOIN public_page_enrichment e ON e.page_id=c.page_id AND e.read_at=c.read_at WHERE c.read_at=q.read_at AND c.status=q.status AND q.status IN ('read','read_partial') AND c.read_at<=? AND NOT EXISTS(SELECT 1 FROM public_discovery_ai_runs a WHERE a.page_id=c.page_id AND a.read_at=c.read_at) AND (q.country='IT' OR instr(lower(c.text),'general practitioner')>0 OR instr(lower(c.text),'supervision')>0 OR instr(lower(c.text),'scholarship')>0) ORDER BY CASE WHEN instr(lower(c.text),'level 1')>0 THEN 0 WHEN q.country='AU' THEN 1 ELSE 2 END,c.read_at DESC LIMIT 1`).bind(at).first();
- if(!row)return {enabled:true,processed:0};
+ // Check the indexed UTC-day allowance *before* opening the public corpus.
+ // SQLite evaluates CASE lazily. Keeping this inside the same statement also
+ // preserves the cron's subrequest ceiling. The atomic reservation below still
+ // controls races with another invocation and counts failed model attempts.
+ const row=await db.prepare(`SELECT budget.used,c.page_id,c.read_at,c.text,q.country
+  FROM (SELECT count(*) AS used FROM public_discovery_ai_runs WHERE day=?) budget
+  LEFT JOIN public_page_content c ON c.page_id=CASE WHEN budget.used<? THEN (
+   SELECT candidate.page_id FROM public_page_content candidate
+   JOIN public_page_queue root ON root.id=candidate.page_id
+   JOIN public_page_enrichment e ON e.page_id=candidate.page_id AND e.read_at=candidate.read_at
+   WHERE candidate.read_at=root.read_at AND candidate.status=root.status AND root.status IN ('read','read_partial')
+    AND candidate.read_at<=? AND NOT EXISTS(SELECT 1 FROM public_discovery_ai_runs a WHERE a.page_id=candidate.page_id AND a.read_at=candidate.read_at)
+    AND (root.country='IT' OR instr(lower(candidate.text),'general practitioner')>0 OR instr(lower(candidate.text),'supervision')>0 OR instr(lower(candidate.text),'scholarship')>0)
+   ORDER BY CASE WHEN instr(lower(candidate.text),'level 1')>0 THEN 0 WHEN root.country='AU' THEN 1 ELSE 2 END,candidate.read_at DESC LIMIT 1
+  ) END
+  LEFT JOIN public_page_queue q ON q.id=c.page_id`).bind(day,DISCOVERY_AI_DAILY_LIMIT,at).first();
+ if(row?.used>=DISCOVERY_AI_DAILY_LIMIT)return {enabled:true,processed:0,budgetLimited:true};
+ if(!row?.page_id)return {enabled:true,processed:0};
  const id=crypto.randomUUID();
  const reserved=await db.prepare("INSERT INTO public_discovery_ai_runs(id,page_id,read_at,day,status,created_at) SELECT ?,?,?,?,'running',? WHERE (SELECT count(*) FROM public_discovery_ai_runs WHERE day=?)<? ON CONFLICT(page_id,read_at) DO NOTHING RETURNING id").bind(id,row.page_id,row.read_at,day,at,day,DISCOVERY_AI_DAILY_LIMIT).first();
  if(!reserved)return {enabled:true,processed:0,budgetLimited:true};

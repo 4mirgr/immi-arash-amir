@@ -24,7 +24,12 @@ function fixture({path='/',employment='',title=CLINIC,verified}={}){
   return new Response(body,{headers:{'Content-Type':'text/html'}});
  };
  const writing={profile:{name:'Dr Synthetic Candidate',planning:{gpApplicationWriting:{confirmedByOwner:true,writingVersion:'human-four-paragraph-v1',openingParagraph:'I am a general practitioner with extensive experience in community general practice and chronic disease management.',closingParagraph:'Please let me know a convenient time to discuss how I can support your practice.',signatureEmail:'candidate@example.org',signaturePhone:'+12345678901'}}},cvText:'Managed chronic disease and preventive care in general practice, supporting continuity of patient care within a community clinic.',cvVersionId:CV};
- return {db,calls,statements,async run(){return dispatchMailOpportunityResearch(env,{now:NOW,fetcher,sleep:async()=>{},membership:async()=>({active:true}),writingContextProvider:async()=>writing});},saved(){const row=db.prepare('SELECT data_json,draft_json FROM private_mail_opportunities WHERE id=?').get(ID);return {data:JSON.parse(row.data_json),draft:JSON.parse(row.draft_json)};}};
+ return {db,calls,statements,async probe(now){
+  const before=statements.length;
+  await dispatchMailOpportunityResearch(env,{now,fetcher,membership:async()=>({active:false})});
+  const q=statements.slice(before).find(s=>s.sql.includes('LEFT JOIN private_mail_opportunity_research'));
+  return db.prepare(q.sql).get(...q.args)?.id;
+ },async run(){return dispatchMailOpportunityResearch(env,{now:NOW,fetcher,sleep:async()=>{},membership:async()=>({active:true}),writingContextProvider:async()=>writing});},saved(){const row=db.prepare('SELECT data_json,draft_json FROM private_mail_opportunities WHERE id=?').get(ID);return {data:JSON.parse(row.data_json),draft:JSON.parse(row.draft_json)};}};
 }
 
 test('a readable clinic homepage supports an initial enquiry without inventing a current vacancy',async()=>{
@@ -99,5 +104,39 @@ test('research selection starts from connected accounts and their existing owner
  const query=f.statements.find(item=>item.sql.includes('LEFT JOIN private_mail_opportunity_research'));
  assert(query);const plan=f.db.prepare('EXPLAIN QUERY PLAN '+query.sql).all(...query.args).map(row=>row.detail);
  assert(plan.some(detail=>/SEARCH o USING INDEX private_mail_opportunities_owner/.test(detail)),plan);
- assert(!plan.some(detail=>/SCAN o\b/.test(detail)),plan);
+ assert(plan.some(detail=>/SEARCH o USING INTEGER PRIMARY KEY \(rowid=/.test(detail)),plan);
+ assert(plan.some(detail=>/SEARCH m USING INTEGER PRIMARY KEY \(rowid>/.test(detail)),plan);
+ assert(plan.some(detail=>/SEARCH private_mail_opportunity_research USING INDEX private_mail_research_due/.test(detail)),plan);
+ assert(!plan.some(detail=>/SCAN (?:o|m|private_mail_opportunities|private_mail_opportunity_research)\b/.test(detail)),plan);
+});
+
+test('dedicated fair and priority turns each cover a 1536-row board even when extra alert turns are busy',async()=>{
+ const f=fixture(),step=360000,start=Math.floor(NOW/(step*128))*step*128+60000;
+ // One pending lead per slice and no eligible row among the eight newest.
+ f.db.exec(`WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM seq WHERE n<1536)
+  INSERT INTO private_mail_opportunities(id,owner_id,root_owner_id,profile_id,google_sub,gmail_id,thread_id,title,status,received_at,created_at,updated_at)
+  SELECT 'mop_'||printf('%032x',n),owner_id,root_owner_id,profile_id,google_sub,'gmail-'||n,'thread-'||n,title,
+    CASE WHEN n%48=1 THEN 'suggested' ELSE 'dismissed' END,received_at+n,created_at+n,updated_at+n
+  FROM seq CROSS JOIN private_mail_opportunities WHERE rowid=1`);
+ const expected=new Set(Array.from({length:32},(_,n)=>'mop_'+(1+n*48).toString(16).padStart(32,'0')));
+ const fair=new Set(),priority=new Set();
+ for(let n=0;n<32;n++){
+  fair.add(await f.probe(start+4*n*step));
+  priority.add(await f.probe(start+(n+Math.floor(n/3)+1)*step));
+ }
+ assert.deepEqual(fair,expected);
+ assert.deepEqual(priority,expected);
+ assert.equal(await f.probe(start+120000),[...expected].at(-1),'extra phase covers the other end');
+ f.db.exec("UPDATE private_mail_opportunities SET status='suggested' WHERE rowid=1536");
+ const latest='mop_'+(1536).toString(16).padStart(32,'0');
+ assert.equal(await f.probe(start+step),latest,'new arrivals do not wait for a full rotation');
+ const due=[...expected][7];
+ f.db.prepare(`INSERT INTO private_mail_opportunity_research(opportunity_id,owner_id,google_sub,status,next_attempt_at,receipt_json)
+  SELECT id,owner_id,google_sub,'read',?,'{"draftReady":true}' FROM private_mail_opportunities WHERE id=?`).run(start,due);
+ assert.equal(await f.probe(start+step),due,'expired ready evidence stays in the priority lane');
+ f.db.prepare('UPDATE private_mail_opportunity_research SET lease_until=? WHERE opportunity_id=?').run(start+2*step,due);
+ assert.equal(await f.probe(start+step),latest,'an active research lease stays protected');
+ f.db.exec("UPDATE google_accounts SET status='reconnect_required'");
+ assert.equal(await f.probe(start+step),undefined);
+ assert.equal(f.calls.length,0);
 });

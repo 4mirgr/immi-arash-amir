@@ -18,12 +18,14 @@ cv='11111111-1111-4111-8111-111111111111';cv2='22222222-2222-4222-8222-222222222
 clinic='Synthetic clinic provides community general practice and teaching.';strength='Synthetic own CV clinical experience and continuity of care.'
 body='Dear Practice Manager,\n\nI am a general practitioner with more than five years of clinical experience. This is synthetic text, not an actual application.\n\nSynthetic Coastal Practice provides community general practice and teaching. Its continuity of care and clinical team are relevant to my experience.\n\nMy synthetic own clinical experience would support the team.\n\nPlease let me know a convenient time to discuss how I can support your practice.\n\nKind regards,\nSynthetic Doctor'
 calls=[];posts=[];missing=[];policy={'ready':False};approvals=[]
-fail_poll=False;reorder=False
+fail_poll=False;reorder=False;quota=False
 with sync_playwright() as p:
  b=p.chromium.launch(executable_path=shutil.which('chromium'),headless=True,args=['--no-sandbox']);page=b.new_page(viewport={'width':390,'height':900});errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.set_default_timeout(7000);page.clock.install()
  def route(r):
   u=urlparse(r.request.url);path=u.path;q=parse_qs(u.query);owner=q.get('profile',['arash'])[0];method=r.request.method;payload=json.loads(r.request.post_data or '{}');calls.append((method,path,owner));data={}
   if method!='GET':posts.append((path,payload))
+  if path=='/api/opportunities/refresh' and quota:
+   r.fulfill(status=503,json={'error':'storage_daily_read_limit','retryAfterSeconds':180});return
   if path=='/api/opportunities' and fail_poll:
    r.fulfill(status=503,json={'error':'temporary_network_issue'});return
   if path=='/api/opportunities':data={'opportunities':[{'id':'opp_'+letter*32,'title':'General Practitioner — '+name,'organization':name,'state':'NSW' if letter=='a' else 'QLD','country':'AU','status':'open','kind':'vacancy','summary':'Synthetic clinical role.','url':'https://example.invalid/job/'+letter,'contactEvidence':[{'type':'email','value':'clinic@example.invalid'}],'gpApplicationPriority':{'tier':3,'stars':3,'label':'شواهد مرتبط برای بررسی'}} for letter,name in [('a','Synthetic Coastal Practice'),('b','Synthetic Rural Clinic')]],'total':2,'goalMode':'employment'}
@@ -56,14 +58,16 @@ with sync_playwright() as p:
  page.locator('.arash-opportunity-toggle').first.click();page.get_by_role('region',name='پیش‌نمایش ایمیل و کاورلتر',exact=True).wait_for()
  page.get_by_label('نسخهٔ رزومهٔ بستهٔ GP',exact=True).select_option(cv2);page.get_by_role('region',name='پیش‌نمایش ایمیل و کاورلتر',exact=True).wait_for();page.get_by_label('موضوع پیشنهادی نامه').select_option('1')
  page.wait_for_timeout(200)
- fail_poll=True;before=len(calls);page.clock.run_for(60050);page.wait_for_timeout(200);assert len(calls)>before
+ fail_poll=True;before=len(calls);page.clock.fast_forward(60050);page.wait_for_timeout(150)
+ assert len(calls)==before,'A closed source or outreach section polled in the first minute'
+ page.clock.fast_forward(240000);page.wait_for_timeout(250);assert len(calls)>before
  assert 'نسخهٔ قبلی هنوز در دسترس است' in notice.inner_text()
  assert page.locator('.arash-opportunity-inline').count()==1,'Poll failure discarded open letter'
  assert page.get_by_label('نسخهٔ رزومهٔ بستهٔ GP',exact=True).input_value()==cv2
  assert page.get_by_label('موضوع پیشنهادی نامه').input_value()=='1'
  fail_poll=False;page.evaluate('window.dispatchEvent(new Event("online"))');page.wait_for_timeout(250)
  page.get_by_label('متنِ مربوط به کلینیک و سابقهٔ همین رزومه را بررسی کردم.').check();page.get_by_role('button',name='تأیید متن و انتخاب فرستنده',exact=True).click();page.get_by_role('button',name='پیش‌نمایش نهایی ایمیل',exact=True).wait_for()
- fail_poll=True;page.clock.run_for(60050);page.wait_for_timeout(200);assert page.get_by_role('button',name='پیش‌نمایش نهایی ایمیل',exact=True).count()==1,'Poll failure discarded mail step'
+ fail_poll=True;page.clock.fast_forward(300050);page.wait_for_timeout(200);assert page.get_by_role('button',name='پیش‌نمایش نهایی ایمیل',exact=True).count()==1,'Poll failure discarded mail step'
  fail_poll=False;reorder=True;page.evaluate('window.dispatchEvent(new Event("online"))');page.wait_for_timeout(350)
  assert page.get_by_role('button',name='پیش‌نمایش نهایی ایمیل',exact=True).count()==1,'Successful list reordering discarded the current mail step'
  assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
@@ -71,6 +75,24 @@ with sync_playwright() as p:
  assert page.get_by_label('نسخهٔ رزومهٔ بستهٔ GP',exact=True).input_value()==cv2
  assert page.get_by_label('موضوع پیشنهادی نامه').input_value()=='1'
  assert not page.get_by_label('متنِ مربوط به کلینیک و سابقهٔ همین رزومه را بررسی کردم.').is_checked(),'Checkpoint restored send consent'
+ assert not any(path in ('/api/opportunities/sources','/api/mail-automation/suggestions') for _,path,_ in calls)
+ quota=True
+ refresh=page.get_by_role('button',name='بررسی تازهٔ منابع',exact=True)
+ refresh.click()
+ page.locator('.opportunity-quota').wait_for()
+ assert 'به وقت تهران' in page.locator('.opportunity-quota').inner_text() and refresh.is_disabled()
+ assert 'storage_daily_read_limit' not in page.locator('.opportunity-workspace').inner_text()
+ assert 'درخواست انجام نشد' not in page.locator('.opportunity-workspace').inner_text()
+ assert page.locator('.arash-opportunity-row').count()==2
+ before=calls.count(('GET','/api/opportunities','arash'))
+ page.evaluate('window.dispatchEvent(new Event("online"))')
+ page.clock.fast_forward(120000)
+ assert calls.count(('GET','/api/opportunities','arash'))==before
+ quota=False;page.clock.fast_forward(61000)
+ page.locator('.opportunity-quota').wait_for(state='detached')
+ page.wait_for_timeout(200)
+ assert calls.count(('GET','/api/opportunities','arash'))==before+1
+ assert calls.count(('POST','/api/opportunities/refresh','arash'))==1
  page.evaluate("window.__setOwner('amir')");page.locator('.opportunity-result-card').first.wait_for();assert page.locator('.arash-opportunity-inline').count()==0
  assert not errors,errors
  assert not any('/queue' in path or '/schedule' in path or 'dispatch' in path for path,_ in posts),posts

@@ -78,7 +78,7 @@ export async function storePublicReading(db,record,now=Date.parse(record.readAt)
   links=await linkedReadingRows(row,record);
   if(links.length)writes.push(stmt(db,`WITH candidates AS (
     SELECT cast(j.key AS INTEGER) AS n,j.value AS payload,q.id AS existing_id,q.data AS existing_data FROM json_each(?) j LEFT JOIN public_page_queue q ON q.url=json_extract(j.value,'$.url')
-   ),capacity AS (SELECT max(0,3-(SELECT count(*) FROM public_page_queue WHERE json_extract(data,'$.parentPageId')=?)) AS room)
+   ),capacity AS (SELECT max(0,3-(SELECT count(*) FROM public_page_queue WHERE CASE WHEN json_valid(data) THEN json_extract(data,'$.parentPageId') END=?)) AS room)
    INSERT INTO public_page_queue(id,url,country,profile_scope,data)
    SELECT json_extract(c.payload,'$.id'),json_extract(c.payload,'$.url'),json_extract(c.payload,'$.country'),json_extract(c.payload,'$.profileScope'),c.payload FROM candidates c
    WHERE (c.existing_id IS NOT NULL AND json_extract(c.existing_data,'$.parentPageId')=?) OR (c.existing_id IS NULL AND (SELECT count(*) FROM candidates prior WHERE prior.n<c.n AND prior.existing_id IS NULL)<(SELECT room FROM capacity))

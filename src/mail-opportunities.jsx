@@ -1,4 +1,4 @@
-import {SaveMailDraft} from './mail-actions';
+import {SaveMailDraft,ScheduleMailAction} from './mail-actions';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {Bell,CalendarClock,Check,ChevronDown,ExternalLink,FileText,Mail,RefreshCw,Save,Send} from 'lucide-react';
 import {api,apiRetryAt,storageDailyReadLimitNotice} from './api';
@@ -311,7 +311,7 @@ function MailOpportunitySchedule({en,count,disabled,onSchedule}){
   onSchedule(sendAfter);
  }
  return <details className="mail-opportunity-schedule-options">
-  <summary><CalendarClock size={17}/>{t('زمان‌بندی ارسال','Schedule sending')}</summary>
+  <summary><CalendarClock size={17}/>{t('انتخاب دستی تاریخ و ساعت','Enter the date and time manually')}</summary>
   {count>SCHEDULE_BATCH_LIMIT?<p className="section-help">{t('برای هر نوبت زمان‌بندی حداکثر سه گیرنده انتخاب کنید.','Select up to three recipients per scheduling request.')}</p>:
    <form onSubmit={confirmSchedule} className="mail-opportunity-schedule-form">
     <div className="mail-opportunity-schedule-fields">
@@ -537,7 +537,7 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
    if(!proposal.readyForReview||!addresses.length){const blocked={...proposal,availableRecipients:available,selectedRecipients:addresses,readyForReview:false,missing:!available.length?(proposal.missing?.length?proposal.missing:['needs_contact']):!addresses.length?['select_recipient']:proposal.missing,cvVersionId:selectedCV};updatePreview(requested,id,blocked);return blocked;}
    const reviews=[],issues=[];
    for(const recipient of addresses){
-    if(!current())return null;
+    if(!current()||coolingDown())return null;
     try{
      const value=await prepareRequest(actionPath(id,'preview'),{cvVersionId:selectedCV,recipient,...selection,...(MAIL_EDIT.test(proposal.editedDraftId||'')?{editedDraftId:proposal.editedDraftId}:{})});
      if(!current())return null;
@@ -557,7 +557,7 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
  }
  async function prepare(ids,overrides={}){
   if(actionLock.current||anyDirty()||coolingDown())return;const requested=scope,operation={scope:requested,kind:'prepare'};actionLock.current=operation;setBusy({...operation,ids});setError(null);
-  try{const pending=[...ids];await Promise.allSettled([0,1].map(async()=>{while(pending.length&&alive(requested)&&matchingBucket()){const id=pending.shift();if(!canUse(opportunity(id))||TERMINAL.has(visibleResults[id]?.status)||isDirty(id)||scheduleBlocks(id))continue;await previewOne(id,requested,overrides[id]);}}));}
+  try{const pending=[...ids];await Promise.allSettled([0,1].map(async()=>{while(pending.length&&alive(requested)&&matchingBucket()&&!coolingDown()){const id=pending.shift();if(!canUse(opportunity(id))||TERMINAL.has(visibleResults[id]?.status)||isDirty(id)||scheduleBlocks(id))continue;await previewOne(id,requested,overrides[id]);}}));}
   finally{if(actionLock.current===operation)actionLock.current=null;if(alive(requested))setBusy(null);}
  }
  async function openItem(item){
@@ -720,6 +720,15 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
  const scheduledCount=batchRows.filter(row=>row.scheduled).length;
  const batchSent=batchRows.length>0&&sentCount===batchRows.length;
  const visibleBatch=batchReview?.scope===scope?batchReview:null;
+ function quickSchedule(rows,batch=false){
+  const deliveries=rows.flatMap(row=>row.deliveries);
+  if(!deliveries.length||deliveries.length>SCHEDULE_BATCH_LIMIT||rows.some(row=>visibleSchedules[row.id]?.enabled===false))return null;
+  return <ScheduleMailAction key={deliveries.map(d=>d.reviewHash).join(':')}
+   disabled={Boolean(busyHere)||Boolean(quotaError)||hasDirty}
+   summary={<><bdi>{deliveries[0].sender}</bdi> → <bdi>{deliveries.map(d=>d.recipient).join(', ')}</bdi>
+    <div>{t('با تأیید زمان، همین ایمیل و دو پیوست بازبینی‌شده برای هر گیرنده فرستاده می‌شود.','Confirming schedules the reviewed email and both attachments for each recipient.')}</div></>}
+   onSchedule={when=>schedule(rows.map(row=>row.id),when,batch?rows:undefined)}/>;
+ }
  if(person!=='arash')return null;
  if(!cloud)return <section className="panel mail-opportunities" aria-label={t('فرصت‌های پیدا شده در ایمیل','Opportunities found in email')}><h3>{t('فرصت‌های پیدا شده در ایمیل','Opportunities found in email')}</h3><p className="section-help">{t('این بخش پس از ورود امن به حساب ابری، فرصت‌های خصوصی پیدا شده در Gmail خودتان را نشان می‌دهد.','After secure cloud sign-in, this section shows private opportunities found in your own Gmail.')}</p></section>;
  return <section className="panel mail-opportunities" id="mail-opportunities" aria-label={t('فرصت‌های پیدا شده در ایمیل','Opportunities found in email')}>
@@ -789,6 +798,7 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
      {review&&ready&&<section className="mail-opportunity-review"><h4><FileText size={17}/>{t('ایمیل و پیوست‌های آمادهٔ ارسال','Email and attachments ready to send')}</h4><dl><div><dt>{t('فرستنده','Sender')}</dt><dd><bdi>{review.sender}</bdi></dd></div><div><dt>{t('گیرندگان','Recipients')}</dt><dd>{recipients.map(recipient=><bdi key={recipient}>{recipient}</bdi>)}</dd></div><div><dt>{t('رزومه','CV')}</dt><dd data-no-translate>{cvLabel(ownVersions.find(version=>version.id===review.cvVersionId))}</dd></div></dl>
       <div className="mail-opportunity-delivery-actions">
        <button type="button" className="primary" disabled={Boolean(busyHere)||Boolean(quotaError)||hasDirty} onClick={()=>send([item.id])}><Send size={16}/>{t('تأیید و ارسال اکنون','Confirm and send now')}</button>
+       {quickSchedule([{id:item.id,deliveries:review.reviews}])}
        <SaveMailDraft person={person} disabled={Boolean(busyHere)} drafts={review.reviews.map(delivery=>privateDraft(delivery,mailbox,item.id,item.clinicName||item.title))}/>
       </div>
       {scheduled?.checked&&scheduled.enabled===false?<p className="section-help">{codeText('scheduler_not_enabled')}</p>:<MailOpportunitySchedule key={review.reviews.map(x=>x.reviewHash).join(':')} en={en} count={review.reviews.length} disabled={Boolean(busyHere)||Boolean(quotaError)||hasDirty} onSchedule={when=>schedule([item.id],when)}/>}
@@ -823,10 +833,11 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
    </div>
    <footer>
     <button type="button" className="secondary" autoFocus onClick={()=>batchDialog.current.close()}>{t('بازگشت','Back')}</button>
+    {quickSchedule(visibleBatch.ready,true)}
     {visibleBatch.ready.length>0&&<button type="button" className="mail-opportunity-send" disabled={Boolean(busyHere)||hasDirty||Boolean(quotaError)} onClick={()=>send(visibleBatch.ready.map(row=>row.id),visibleBatch.ready)}><Send size={18}/>{t('تأیید و ارسال برای ','Confirm and send for ')}{number(visibleBatch.ready.length)}{t(' آگهی',' opportunities')}</button>}
    </footer>
   </dialog>}
-  {!researchList&&!selectionIds.length&&activeOpen&&(activeReady||TERMINAL.has(activeResult?.status))&&<FloatingSendDock><div className="mail-opportunity-batch" role="region" aria-label={t('ارسال همین فرصت ایمیلی','Send this email opportunity')}><div><strong data-no-translate><MixedText>{activeOpen.clinicName||activeOpen.title}</MixedText></strong><small>{t('رزومه: ','CV: ')}<span data-no-translate>{cvLabel(ownVersions.find(version=>version.id===activeReview?.cvVersionId))}</span>{t('؛ گیرندگان: ','; recipients: ')}{Number(activeReview?.selectedRecipients?.length||0).toLocaleString(interfaceLocale('fa-IR'))}</small></div><button type="button" className="mail-opportunity-send" disabled={Boolean(busyHere)||hasDirty||TERMINAL.has(activeResult?.status)} onClick={()=>send([activeOpen.id])}>{TERMINAL.has(activeResult?.status)?<>{activeResult.status==='sent'?<Check size={18}/>:<RefreshCw size={18} className={activeResult.status==='sending'?'spin':''}/>} {labelResult(activeResult.status)}</>:<><Send size={18}/>{t('تأیید و ارسال ایمیل و رزومه','Confirm and send email and CV')}</>}</button></div></FloatingSendDock>}
+  {!researchList&&!selectionIds.length&&activeOpen&&(activeReady||TERMINAL.has(activeResult?.status))&&<FloatingSendDock><div className="mail-opportunity-batch" role="region" aria-label={t('ارسال همین فرصت ایمیلی','Send this email opportunity')}><div><strong data-no-translate><MixedText>{activeOpen.clinicName||activeOpen.title}</MixedText></strong><small>{t('رزومه: ','CV: ')}<span data-no-translate>{cvLabel(ownVersions.find(version=>version.id===activeReview?.cvVersionId))}</span>{t('؛ گیرندگان: ','; recipients: ')}{Number(activeReview?.selectedRecipients?.length||0).toLocaleString(interfaceLocale('fa-IR'))}</small></div>{activeReady&&quickSchedule([{id:activeOpen.id,deliveries:activeReview.reviews}])}<button type="button" className="mail-opportunity-send" disabled={Boolean(busyHere)||Boolean(quotaError)||hasDirty||TERMINAL.has(activeResult?.status)} onClick={()=>send([activeOpen.id])}>{TERMINAL.has(activeResult?.status)?<>{activeResult.status==='sent'?<Check size={18}/>:<RefreshCw size={18} className={activeResult.status==='sending'?'spin':''}/>} {labelResult(activeResult.status)}</>:<><Send size={18}/>{t('تأیید و ارسال ایمیل و رزومه','Confirm and send email and CV')}</>}</button></div></FloatingSendDock>}
   {!researchList&&batchRows.length>0&&<FloatingSendDock><div className="mail-opportunity-batch" role="region" aria-label={t('ارسال گروهی فرصت‌های ایمیلی','Email opportunity batch sending')}>
    <div>
     <strong>{number(batchRows.length)}{t(' آگهی انتخاب شده',' opportunities selected')}</strong>
@@ -842,6 +853,7 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
     batchPending.length>0&&<button type="button" className="mail-opportunity-send" disabled={Boolean(busyHere)||hasDirty||Boolean(quotaError)} onClick={()=>prepare(batchPending.map(row=>row.id))}>
      <FileText size={18}/>{firstPreparation?t('آماده‌کردن نامه برای ','Prepare letters for '):t('بررسی دوبارهٔ ','Check again for ')}{number(batchPending.length)}{t(' آگهی',' opportunities')}
     </button>}
+   {batchReady.length>0&&!firstPreparation&&!busyHere&&batchReady.reduce((sum,row)=>sum+row.deliveries.length,0)<=SCHEDULE_BATCH_LIMIT&&<button type="button" className="secondary mail-schedule-button" disabled={hasDirty||Boolean(quotaError)} onClick={()=>setBatchReview({scope,rows:batchRows,ready:batchReady})}><CalendarClock size={16}/>{t('بازبینی و زمان‌بندی','Review and schedule')}</button>}
    {(batchReady.length===0||firstPreparation)&&<button type="button" className="text-button" disabled={Boolean(busyHere)} onClick={()=>setBatchReview({scope,rows:batchRows,ready:batchReady})}>{batchReady.length?t('بازبینی نامه‌های آماده','Review ready letters'):t('وضعیت آگهی‌ها','Opportunity status')}</button>}
    {batchReady.length>0&&!firstPreparation&&batchPending.length>0&&<button type="button" className="text-button" disabled={Boolean(busyHere)||hasDirty||Boolean(quotaError)} onClick={()=>prepare(batchPending.map(row=>row.id))}>{t('بررسی دوبارهٔ موارد دیگر','Check remaining items again')}</button>}
    <button type="button" className="text-button" disabled={Boolean(busyHere)} onClick={()=>setSelected({scope,ids:[]})}>{t('لغو انتخاب','Clear selection')}</button>

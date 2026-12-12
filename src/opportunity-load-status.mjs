@@ -10,8 +10,13 @@ export function opportunityReadFailure(error,cached,kind='list'){
 
 export function opportunityReadMessage(failure,english=false){
  const t=(fa,en)=>english?en:fa;
+ if(failure.type==='budget'){
+  const at=failure.retryAt>Date.now()?new Intl.DateTimeFormat(english?'en-GB':'fa-IR-u-ca-persian',{timeZone:'Asia/Tehran',dateStyle:'medium',timeStyle:'short',hour12:false}).format(failure.retryAt):'';
+  const notice=t('سهمیهٔ روزانهٔ خواندن اطلاعات سایت تمام شده است.','The site has reached its daily database read allowance.');
+  const retry=at?t(' بررسی خودکار بعدی پس از '+at+' به وقت تهران است.',' Automatic checks resume after '+at+' Tehran time.'):'';
+  return notice+retry+(failure.cached?t(' آخرین فهرست دریافتی همچنان در دسترس است.',' The last loaded list remains available.'):'');
+ }
  const details={
-  budget:t('سهمیهٔ خواندن پایگاه داده برای امروز پر شده است.','The daily allowance for reading the database has been reached.'),
   auth:t('دسترسی این حساب به فهرست باید دوباره تأیید شود.','Verify this account’s access to the list.'),
   timeout:t('سرور در زمان مجاز پاسخ نداد.','The request timed out waiting for the server.'),
   gateway:t('ارتباط درگاه سایت با سرور آگهی‌ها موقتاً قطع شد.','The site gateway temporarily lost its connection to the listings service.'),

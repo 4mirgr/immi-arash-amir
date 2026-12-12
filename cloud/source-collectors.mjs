@@ -1,3 +1,4 @@
+import {storageFailureResponse} from './storage-read-budget.mjs';
 import {isClinicalFeedTitle,isReserveTitle} from './gp-feed-titles.mjs';
 import {CHN_GP_SOURCE_DEFINITIONS,normalizeChnGpSourceRecords,ChnGpSourceError} from './chn-gp-source-adapter.mjs';
 import {planSourceRotation} from './source-rotation.mjs';
@@ -242,5 +243,5 @@ export async function handleRegisteredSourcesRequest(request,env,context,fetcher
    return json(receipt);
   }
   throw new SourceError('method_not_allowed',405);
- }catch(error){return json({error:error instanceof SourceError?error.code:'source_request_failed'},error instanceof SourceError?error.status:500);}
+ }catch(error){return storageFailureResponse(error,env)||json({error:error instanceof SourceError?error.code:'source_request_failed'},error instanceof SourceError?error.status:500);}
 }

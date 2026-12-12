@@ -205,3 +205,25 @@ test('decoded public display email keeps receipt and source constraints in oppor
  let item=(await(await get(f.env)).json()).opportunities[0];assert.equal(item.contactEvidence[0].value,'decoded@example.invalid');assert.equal(item.contactEvidence[0].method,'visible_cfemail');assert.equal(item.contactEvidence[0].sourceURL,url);
  f.db.prepare("UPDATE public_page_enrichment SET read_at='2000-01-01T00:00:00Z'").run();item=(await(await get(f.env)).json()).opportunities[0];assert.equal(item.contactEvidence,undefined);
 });
+
+test('one-clinic preview uses keyed receipt probes and optional parent indexes preserve legacy contact evidence',async()=>{
+ const f=readingFixture();
+ await upsertOpportunityBatch(f.env.OPPORTUNITY_DB,source,[record()],time);
+ seedReading(f);seedEnrichment(f);
+ const original=f.env.OPPORTUNITY_DB.prepare,plans=[];
+ f.env.OPPORTUNITY_DB.prepare=sql=>({bind(...args){
+  if(sql.includes('public_page_'))plans.push(f.db.prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail));
+  return original(sql).bind(...args);
+ }});
+ const first=await(await get(f.env)).json();
+ assert.equal(first.opportunities[0].contactEvidence.length,1);
+ assert(plans[1].some(step=>step.startsWith('SEARCH q USING INDEX')&&step.includes('url=?')),JSON.stringify(plans[1]));
+ assert(!plans[1].some(step=>step.includes('public_page_due')));
+ const d=readFileSync(new URL('../cloud/public-query-indexes.sql',import.meta.url),'utf8');
+ f.db.exec(d);f.db.exec(d);plans.length=0;
+ const second=await(await get(f.env)).json();
+ assert.deepEqual(second.opportunities[0].contactEvidence,first.opportunities[0].contactEvidence);
+ for(const name of ['public_page_queue_parent','public_page_enrichment_parent']){
+  assert(plans.flat().some(step=>step.includes('USING INDEX '+name)),JSON.stringify(plans));
+ }
+});

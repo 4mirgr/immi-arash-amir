@@ -1,3 +1,4 @@
+import {hasOptionalTable} from './optional-table.mjs';
 // Optional fixed-host Tavily adapter. Search snippets never become evidence.
 // Account usage must prove the free plan with pay-as-you-go disabled before a
 // basic search. No arbitrary proxy URL, private mail text or CV is accepted.
@@ -115,7 +116,7 @@ export async function discoverMailEmployerSearch(env,context,candidate,{fetcher=
  if(!Number.isSafeInteger(now)||now<0||!ROOT.test(context?.rootUserId||'')||context.profileId!=='arash'||![context.rootUserId,context.rootUserId+':secondary'].includes(context.userId))return empty('search_owner_invalid');
  const contextQuery=searchContext(candidate),query=contextQuery?.query;if(!query)return empty('public_employer_name_required');
  if(!env.GOOGLE_DB)return empty('search_storage_required');
- const db=env.GOOGLE_DB,exists=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='private_mail_lead_searches'").bind().first();if(!exists)return empty('search_storage_required');
+ const db=env.GOOGLE_DB,exists=await hasOptionalTable(db,'private_mail_lead_searches');if(!exists)return empty('search_storage_required');
  const queryHash=await hash(query),cached=await db.prepare("SELECT result_json FROM private_mail_lead_searches WHERE owner_id=? AND query_hash=? AND status='searched' AND requested_at>=? AND requested_at<=? ORDER BY requested_at DESC LIMIT 1").bind(context.rootUserId,queryHash,now-CACHE_MS,now).first();
  if(cached)return {status:'cached_search_hints',candidates:parseArray(cached.result_json),searchRequests:0,mode:contextQuery.mode};
  if(budget&&budget.remaining<4)return empty('search_request_budget_exhausted');

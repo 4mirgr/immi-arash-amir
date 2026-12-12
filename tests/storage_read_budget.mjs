@@ -48,3 +48,35 @@ test('authenticated storage routes pause before actions; public health, membersh
  assert.equal((await get('/api/google/mail-opportunities?profile=amir')).status,403);assert(calls.every(call=>!call.method||call.method==='GET'));
  assert.equal(storageBackedPath('/api/settings'),false);assert.equal(storageBackedPath('/api/bootstrap'),true);
 });
+
+test('quota observed on source refresh preserves Supabase workspace and does not infer a revoked grant or send result',async()=>{
+ const env={SUPABASE_URL:'https://example.supabase.co',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test'};
+ let touches=0;
+ env.GOOGLE_DB=env.OPPORTUNITY_DB={prepare(){touches++;throw Error("D1_ERROR: Your account has exceeded D1's free tier daily row read limit.");}};
+ const handle=createHandler(async(url)=>{
+  if(url.endsWith('/auth/v1/user'))return json({id:'owner-arash'});
+  if(url.includes('/immi_memberships'))return json([{profile_id:'arash'}]);
+  if(url.includes('/immi_profiles'))return json([{data:{id:'arash'}}]);
+  if(url.includes('/immi_')||url.includes('/rpc/'))return json([]);
+  throw Error('Unexpected provider request');
+ });
+ const call=(path,method='GET')=>handle(new Request('https://app.example/api/'+path,{method,headers:{Authorization:'Bearer synthetic',Origin:'https://app.example'}}),env);
+ const failure=await call('opportunities/refresh','POST');
+ assert.equal(failure.status,503);
+ const report=await failure.json();
+ assert.equal(report.error,'storage_daily_read_limit');assert.equal(report.actionNotStarted,undefined);
+ const count=touches;assert.ok(count>0);
+ const bootstrap=await call('bootstrap');
+ assert.equal(bootstrap.status,200);
+ const snapshot=await bootstrap.json();
+ assert.equal(snapshot.storagePause.retryAt,report.retryAt);
+ assert.equal(snapshot.integrations.gmail.connected,null);
+ assert.equal(snapshot.integrations.telegram.status,'storage_daily_read_limit');
+ assert.deepEqual(snapshot.profiles,[{id:'arash'}]);
+ assert.equal((await call('panel-drafts?profile=arash')).status,200);
+ assert.equal((await call('panel-drafts?profile=amir')).status,403);
+ assert.equal((await (await call('mail-automation/scheduler/queue','POST')).json()).actionNotStarted,true);
+ assert.equal(touches,count);
+ assert.equal(storageReadPause(env,{now:Date.parse(report.retryAt)}),null);
+ assert.equal(storageReadPause({...env}),null);
+});

@@ -126,3 +126,11 @@
 
 .mail-opportunity-delivery-actions{display:flex;flex-wrap:wrap;align-items:flex-start;gap:.6rem;margin-block:.75rem}
 @media(max-width:540px){.mail-opportunity-delivery-actions>*{flex:1 1 100%;min-width:0}.mail-opportunity-delivery-actions .mail-save-button{width:100%}}
+.mail-opportunity-batch .mail-schedule-button,.mail-opportunity-batch-dialog>footer .mail-schedule-button{font-size:.84rem;line-height:1.55}
+@media(max-width:700px){
+ .mail-opportunity-batch:has(>.mail-schedule-button){gap:.45rem;padding:.65rem}
+ .mail-opportunity-batch:has(>.mail-schedule-button)>div{flex-basis:100%}
+ .mail-opportunity-batch:has(>.mail-schedule-button)>.mail-opportunity-send{flex:1.45 1 0;min-width:0;padding:.48rem;line-height:1.45;font-size:.81rem}
+ .mail-opportunity-batch>.mail-schedule-button,.mail-opportunity-batch-dialog>footer .mail-schedule-button{flex:1 1 0;min-width:0;padding:.48rem;font-size:.81rem}
+ .mail-opportunity-batch-dialog>footer .mail-opportunity-send{min-width:0;flex:1.5 1 0;padding:.48rem;font-size:.81rem;line-height:1.45}
+}

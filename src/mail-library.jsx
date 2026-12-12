@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {CalendarClock,FilePenLine,RefreshCw,Trash2,Mail,Search,ChevronDown,Check,Clock3} from 'lucide-react';
-import {api} from './api';
+import {api,apiRetryAt,storageDailyReadLimitNotice} from './api';
 import {googleAccountLabel} from './google-account-labels.mjs';
 import {useInterfaceLanguage} from './interface-locale.mjs';
 import {ManualOutreachButton} from './manual-outreach';
@@ -24,6 +24,7 @@ export function MailLibrary({person,accounts,clinics=[],onDrafts,onCompose}){
  const en=useInterfaceLanguage()==='en',t=(fa,english)=>en?english:fa;
  const [mode,setMode]=useState('drafts'),[query,setQuery]=useState(''),[slot,setSlot]=useState('all');
  const [drafts,setDrafts]=useState([]),[schedules,setSchedules]=useState([]),[more,setMore]=useState(false);
+ const [unavailable,setUnavailable]=useState(null),[missed,setMissed]=useState([]);
  const [pending,setPending]=useState(''),[notice,setNotice]=useState(''),[issue,setIssue]=useState(''),[edited,setEdited]=useState(null);
  const active=useRef(true),revision=useRef(0),lock=useRef(false),editor=useRef(null);
  const path='panel-drafts?profile='+person,scheduler='mail-automation/scheduler';
@@ -42,12 +43,25 @@ export function MailLibrary({person,accounts,clinics=[],onDrafts,onCompose}){
    replace([...new Map([...(append?drafts:[]),...rows].map(d=>[d.id,d])).values()]);setMore(!!docs.value.hasMore);
   }else bad.push(t('پیش‌نویس‌ها','Drafts'));
   if(timed.value?.profileId===person&&Array.isArray(timed.value.approvals)){
+   setUnavailable(null);
+   setMissed(timed.value.approvals.filter(r=>['expired','blocked','delivery_unknown','failed'].includes(r.status)&&Date.parse(r.sendAfter)>Date.now()-604800000));
    setSchedules(timed.value.approvals.filter(current).sort((a,b)=>Date.parse(a.sendAfter)-Date.parse(b.sendAfter)));
-  }else bad.push(t('زمان‌بندی','Scheduled'));
+  }else{
+   setUnavailable(timed.reason||Error('schedule_status_unavailable'));
+   if(timed.reason?.code!=='storage_daily_read_limit')bad.push(t('زمان‌بندی','Scheduled'));
+  }
   if(bad.length)setIssue(bad.join(' · ')+t(' به‌روز نشد. دوباره دریافت کنید.',' could not refresh. Try again.'));
   setPending('');
  }
  useEffect(()=>{active.current=true;load();return()=>{active.current=false;revision.current++;};},[person]);
+ // Refresh status only after reset, never replay a send or replace an open edit.
+ useEffect(()=>{
+  if(edited||pending||unavailable?.code!=='storage_daily_read_limit')return;
+  const at=apiRetryAt(unavailable)||Date.parse(unavailable.retryAt||'');
+  if(!at)return;
+  const timer=setTimeout(()=>{if(active.current&&!lock.current)load();},Math.max(1000,at-Date.now()+1200));
+  return ()=>clearTimeout(timer);
+ },[unavailable,edited,pending]);
  function begin(doc){
   setEdited(doc);setMode('drafts');setQuery('');setSlot('all');
   requestAnimationFrame(()=>editor.current?.scrollIntoView({block:'nearest'}));
@@ -96,16 +110,22 @@ export function MailLibrary({person,accounts,clinics=[],onDrafts,onCompose}){
  }
  const rows=mode==='drafts'?drafts:schedules;
  const shown=rows.filter(row=>(slot==='all'||row.mailbox===slot)&&[row.subject,row.sourceLabel,...recipients(row)].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
- const frozen=!!pending||!!edited;
+ const frozen=!!pending||!!edited,paused=unavailable?.code==='storage_daily_read_limit';
  return <section className="panel mail-library" aria-busy={!!pending}>
   <div className="library-tabs">
    {[[FilePenLine,'drafts',t('پیش‌نویس‌ها','Drafts'),drafts.length],[CalendarClock,'timed',t('زمان‌بندی‌شده','Scheduled'),schedules.length]].map(([Icon,id,title,count])=>
-    <button key={id} type="button" className="secondary" aria-pressed={mode===id} disabled={frozen} onClick={()=>{setMode(id);setNotice('');setQuery('');}}><Icon size={19}/>{title}<b>{count.toLocaleString(en?'en':'fa-IR')}{id==='drafts'&&more?'+':''}</b></button>)}
+    <button key={id} type="button" className="secondary" aria-pressed={mode===id} disabled={frozen} onClick={()=>{setMode(id);setNotice('');setQuery('');}}><Icon size={19}/>{title}<b>{id==='timed'&&unavailable?'—':count.toLocaleString(en?'en':'fa-IR')}{id==='drafts'&&more?'+':''}</b></button>)}
    <button className="secondary" type="button" disabled={frozen} onClick={()=>load()} aria-label={t('دریافت مجدد فهرست','Refresh messages')}><RefreshCw size={18}/></button>
   </div>
   {!edited&&<div className="library-filter"><label><Search size={17}/><input aria-label={t('جست‌وجوی پیام','Search emails')} type="search" placeholder={t('موضوع، گیرنده یا نام مرکز','Subject, recipient or centre')} value={query} onChange={e=>setQuery(e.target.value)}/></label>
    <select aria-label={t('صندوق فرستنده','Sending account')} value={slot} onChange={e=>setSlot(e.target.value)}><option value="all">{t('همهٔ صندوق‌ها','All mailboxes')}</option>{['primary','secondary'].map(m=><option key={m} value={m}>{accountName(m)}</option>)}</select></div>}
   {pending==='load'&&<p role="status">{t('در حال دریافت…','Loading…')}</p>}
+  {paused&&<div className="notice" role="status">{storageDailyReadLimitNotice(unavailable,en)} <strong>{t('زمان‌بندی موقتاً در دسترس نیست. پیش‌نویس‌ها را همچنان می‌توانید ویرایش کنید.','Scheduling is paused. You can still edit drafts.')}</strong></div>}
+  {mode==='timed'&&!unavailable&&missed.length>0&&<details className="library-card">
+   <summary>{t('نیاز به بررسی در هفت روز گذشته','Needs attention in the past week')} ({missed.length})</summary>
+   <p>{t('این موارد دوباره ارسال نمی‌شوند. پیش از هر اقدام، پوشهٔ ارسال‌شده‌های Gmail را بررسی کنید.','No automatic retries. Check Gmail Sent before taking further action.')}</p>
+   {missed.map(r=><p key={r.id}><bdi>{r.recipient}</bdi> · {formatted(r.sendAfter,en)} · {({expired:t('زمان ارسال گذشت','Expired'),delivery_unknown:t('نتیجه نامشخص','Delivery unknown'),blocked:t('ارسال متوقف شد','Blocked'),failed:t('ناموفق','Failed')})[r.status]}</p>)}
+  </details>}
   {issue&&<div className="notice" role="alert">{issue}</div>}
   {notice&&<div className="notice" role="status">{notice}</div>}
   {edited?<div className="library-edit" ref={editor}>
@@ -115,7 +135,7 @@ export function MailLibrary({person,accounts,clinics=[],onDrafts,onCompose}){
    {edited.coverLetter!=null&&<label>{t('کاورلتر','Cover letter')}<textarea dir="auto" rows={12} maxLength={30000} value={edited.coverLetter} onChange={e=>setEdited({...edited,coverLetter:e.target.value})}/></label>}
    <div className="library-actions"><button type="button" className="primary" disabled={!!pending} onClick={()=>change(edited.id,save)}><Check size={17}/>{t('ذخیرهٔ تغییرات','Save changes')}</button><button type="button" className="secondary" disabled={!!pending} onClick={()=>{setEdited(null);setNotice('');}}>{t('بستن ویرایش','Close editor')}</button></div>
   </div>:<>
-   {!shown.length&&!pending&&!issue&&<p className="library-empty">{query||slot!=='all'?t('پیامی با این مشخصات پیدا نشد.','No matching messages.'):mode==='drafts'?t('هنوز پیش‌نویسی در پنل ذخیره نکرده‌اید.','No drafts saved in the panel yet.'):t('پیامی در انتظار ارسال نیست.','No emails are scheduled.')}</p>}
+   {!shown.length&&!pending&&!issue&&!(mode==='timed'&&unavailable)&&<p className="library-empty">{query||slot!=='all'?t('پیامی با این مشخصات پیدا نشد.','No matching messages.'):mode==='drafts'?t('هنوز پیش‌نویسی در پنل ذخیره نکرده‌اید.','No drafts saved in the panel yet.'):t('پیامی در انتظار ارسال نیست.','No emails are scheduled.')}</p>}
    {shown.map(item=>{
     const timed=mode==='timed',hasThread=item.replyContext||item.followUpContext;
     const compose=hasThread||list(item.clinicIds).length>0||(item.kind!=='manual'&&!addresses(item).length&&!item.coverLetter&&!item.opportunityId);
@@ -131,13 +151,16 @@ export function MailLibrary({person,accounts,clinics=[],onDrafts,onCompose}){
      {timed&&item.status==='approved'&&!available&&<p className="section-help">{t('متن کامل یا پیام اصلی در دسترس نیست. برای تغییر محتوا به مکاتبهٔ اصلی برگردید.','The full message or thread is unavailable. Reopen the original conversation to edit.')}</p>}
      {!timed&&item.opportunityId&&<small>{t('این نسخه برای مکاتبهٔ دستی است. گیرنده و هر دو پیوست را پیش از تأیید بررسی کنید.','This is a manual enquiry copy. Verify recipients and attachments before approving.')}</small>}
      <div className="library-actions">
-      {timed?item.status==='approved'&&<>
+      {timed?!unavailable&&item.status==='approved'&&<>
        <ScheduleMailAction initialTime={item.sendAfter} label={t('تغییر زمان','Change time')} summary={<><bdi>{item.recipient}</bdi> · <bdi>{item.subject}</bdi></>} disabled={frozen} onSchedule={iso=>reschedule(item,iso)}/>
        {available&&<button type="button" className="secondary" disabled={frozen} onClick={()=>change(item.id,()=>cancel(item,true))}><FilePenLine size={16}/>{t('توقف و ویرایش','Stop & edit')}</button>}
        <button className="text-button library-delete" type="button" disabled={frozen} onClick={()=>change(item.id,()=>cancel(item,false))}>{t('لغو ارسال','Cancel send')}</button>
       </>:<>
        <button type="button" className="secondary" disabled={frozen} onClick={()=>begin(item)}><FilePenLine size={16}/>{t('ویرایش','Edit')}</button>
-       {compose?<button type="button" className="secondary" disabled={frozen} onClick={()=>onCompose(item)}><Mail size={16}/>{t('بازکردن در مکاتبات','Open in Mail')}</button>:<ManualOutreachButton initialDraft={item} onDraftClosed={()=>load()} disabled={frozen} label={t('بازبینی و ارسال یا زمان‌بندی','Review, send or schedule')}/>}
+       {paused?<button type="button" className="secondary" disabled={frozen||!item.body} onClick={async()=>{
+        try{await navigator.clipboard.writeText(item.body);setNotice(t('متن کپی شد. برای زمان‌بندی در Gmail، خودتان فرستنده، گیرنده و پیوست‌ها را بررسی کنید.','Text copied. Check sender, recipients and attachments before scheduling in Gmail.'));}
+        catch{setIssue(t('متن پیام را باز کنید و دستی کپی کنید.','Open the message and copy it manually.'));}
+       }}>{t('کپی متن برای Gmail','Copy body for Gmail')}</button>:compose?<button type="button" className="secondary" disabled={frozen} onClick={()=>onCompose(item)}><Mail size={16}/>{t('بازکردن در مکاتبات','Open in Mail')}</button>:<ManualOutreachButton initialDraft={item} onDraftClosed={()=>load()} disabled={frozen} label={t('بازبینی و ارسال یا زمان‌بندی','Review, send or schedule')}/>}
        <button type="button" className="text-button library-delete" disabled={frozen} onClick={()=>change(item.id,()=>remove(item))}><Trash2 size={16}/>{t('حذف','Delete')}</button>
       </>}
      </div>

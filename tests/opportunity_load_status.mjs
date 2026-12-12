@@ -39,3 +39,34 @@ test('result notices distinguish stale rows, upstream timeout and access conditi
  assert.match(opportunityReadMessage(budget,true),/allowance.*Tehran time/);
  assert.equal(opportunityReadFailure({status:403},true).type,'auth');
 });
+
+test('a confirmed daily limit pauses authenticated D1 reads only and clears on expiry or session change',async t=>{
+ const {api,setAccessToken,rememberStoragePause}=await import('../src/api.js');
+ const calls=[];
+ let now=Date.now();
+ t.mock.method(Date,'now',()=>now);
+ t.mock.method(globalThis,'fetch',async(path,options)=>{
+  calls.push([path,options.method||'GET']);
+  if(calls.length===1)return Response.json({error:'storage_daily_read_limit',retryAfterSeconds:90},{status:503});
+  return Response.json({ok:true});
+ });
+ setAccessToken('synthetic-a');
+ t.after(()=>setAccessToken(''));
+ await assert.rejects(api('opportunities?profile=arash'),{code:'storage_daily_read_limit'});
+ for(const path of ['opportunities?profile=arash&offset=2','opportunities/sources','mail-automation/scheduler','google/mail-opportunities','clinic-bank/items']){
+  await assert.rejects(api(path),{code:'storage_daily_read_limit',status:503});
+ }
+ assert.equal(calls.length,1);
+ for(const path of ['bootstrap','me','updates','profiles','panel-drafts?profile=arash','drafts','cv/versions','presets','clinics']){
+  assert.ok((await api(path)).ok);
+ }
+ // No write is intercepted or replayed. Dispatch still requires server approval.
+ await api('opportunities/refresh',{method:'POST',body:'{}'});
+ assert.equal(calls.filter(([_,method])=>method==='POST').length,1);
+ now+=91000;
+ assert.ok((await api('opportunities')).ok);
+ rememberStoragePause({error:'storage_daily_read_limit',retryAt:new Date(now+10000).toISOString()});
+ await assert.rejects(api('opportunities'),{status:503});
+ setAccessToken('synthetic-b');
+ assert.ok((await api('opportunities')).ok);
+});

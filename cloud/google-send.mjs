@@ -1,3 +1,4 @@
+import {storageFailureResponse} from './storage-read-budget.mjs';
 import { getGoogleAccess, GoogleError } from './google-oauth.mjs';
 import { createDocx } from './docx.mjs';
 import { getOwnedMailReplyContext, MailError } from './google-mail.mjs';
@@ -426,5 +427,5 @@ export async function handleGoogleSendRequest(request,env,context,fetcher=fetch)
     const email=mailbox(payload.email);
     await db.batch([stmt(db,'INSERT INTO google_send_suppressions(owner_id,email,created_at) VALUES(?,?,?) ON CONFLICT DO NOTHING',context.userId,email,now()),stmt(db,"INSERT INTO mail_automation_suppressions(owner_id,email,reason,created_at) VALUES(?,?,?,?) ON CONFLICT(owner_id,email) DO NOTHING",rootOwner(context),email,'owner_suppressed',now()),stmt(db,"UPDATE google_send_queue SET status='suppressed' WHERE owner_id IN (?,?) AND recipient=? AND status='queued'",rootOwner(context),rootOwner(context)+':secondary',email)]);
     return json({email,suppressed:true});
-  }catch(error){const known=error instanceof SendError||error instanceof GpMailDocumentError||error instanceof MailOpportunityError||error instanceof MailError||error instanceof GoogleError;return json({error:known?error.code:'google_mail_unavailable',...(error instanceof GpMailDocumentError&&error.document?{document:error.document}:{}),...(error instanceof SendError&&error.priorContact?{priorContact:error.priorContact}:{})},known?error.status:(Number.isInteger(error.status)&&error.status>=400&&error.status<600?error.status:503));}
+  }catch(error){const known=error instanceof SendError||error instanceof GpMailDocumentError||error instanceof MailOpportunityError||error instanceof MailError||error instanceof GoogleError;return storageFailureResponse(error,env)||json({error:known?error.code:'google_mail_unavailable',...(error instanceof GpMailDocumentError&&error.document?{document:error.document}:{}),...(error instanceof SendError&&error.priorContact?{priorContact:error.priorContact}:{})},known?error.status:(Number.isInteger(error.status)&&error.status>=400&&error.status<600?error.status:503));}
 }

@@ -1,3 +1,4 @@
+import {storageFailureResponse} from './storage-read-budget.mjs';
 // Only an explicitly authorized frozen job may reach the existing Gmail dispatcher.
 import {handleGoogleSendRequest,queuedPlainText,queuedApplicationText,queuedReplyMessageId} from './google-send.mjs';
 import {publishedRecipients} from './mail-automation.mjs';
@@ -344,7 +345,7 @@ export async function handleMailSchedulerRequest(request,env,context){
    if(!cancelled)fail('approval_already_started_or_terminal',409);return json(itemView(cancelled));
   }
   fail('not_found',404);
- }catch(error){return json({error:error instanceof SchedulerError?error.message:'scheduler_request_failed'},error instanceof SchedulerError?error.status:500);}
+ }catch(error){return storageFailureResponse(error,env)||json({error:error instanceof SchedulerError?error.message:'scheduler_request_failed'},error instanceof SchedulerError?error.status:500);}
 }
 export async function dispatchScheduledMail(env,fetcher=fetch,options={}){
  if(!enabled(env)||!env.GOOGLE_DB||!env.OPPORTUNITY_DB)return {enabled:false,attempted:0};const db=env.GOOGLE_DB,now=Date.now(),day=new Date(now).toISOString().slice(0,10);

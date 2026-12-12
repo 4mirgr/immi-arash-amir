@@ -1,9 +1,9 @@
-import {SaveMailDraft} from './mail-actions';
+import {SaveMailDraft,ScheduleMailAction} from './mail-actions';
 import {interfaceLocale,useInterfaceLanguage} from './interface-locale.mjs';
 import {googleAccountLabel} from './google-account-labels.mjs';
 import React,{useEffect,useRef,useState} from 'react';
 import {Mail,Eye,Send,X,ExternalLink,RefreshCw,FileText,CalendarClock,ArrowRight} from 'lucide-react';
-import {api,apiResponse} from './api';
+import {api,apiResponse,storageDailyReadLimitNotice} from './api';
 import {MixedText} from './mixed-text';
 import {DualCalendar} from './dual-calendar';
 import './opportunity-mail-compact.css';
@@ -48,6 +48,18 @@ export function publicMailDraft({plan,preview,recipient},sourceLabel){
   coverLetter:typeof preview.coverLetter==='string'?preview.coverLetter:undefined};
 }
 
+// A preview batch may otherwise submit every remaining recipient after a
+// database pause. Abort this review only, preserving the original retry time.
+export function prepareOpportunityPreview({isActive,...options}){
+ let paused=false;
+ async function preview(...args){
+  try{return await api(...args);}
+  catch(error){if(error.code==='storage_daily_read_limit')paused=true;throw error;}
+ }
+ return prepareRecipientBatch({...options,api:preview,isActive:()=>!paused&&isActive()});
+}
+function unavailable(error){return {statusUnavailable:true,...(error?.code==='storage_daily_read_limit'?{pause:error}:{})};}
+
 export function OpportunityMail({person,opportunity,onClose=()=>{},notify=()=>{},onOpenSettings=()=>{},gpApplication=null,compact=false}){
  const language=useInterfaceLanguage(),t=(fa,en)=>language==='en'?en:fa;
  const application=person==='arash'&&gpApplication?{variant:gpApplication.variant,subjectIndex:gpApplication.subjectIndex,clinicQuote:gpApplication.clinicQuote,cvQuote:gpApplication.cvQuote,confirmCvQuote:gpApplication.confirmCvQuote,...(gpApplication.connectionId?{connectionId:gpApplication.connectionId,confirmConnection:gpApplication.confirmConnection===true}:{}),...(gpApplication.refinementId?{refinementId:gpApplication.refinementId}:{}),...(gpApplication.editedDraftId?{editedDraftId:gpApplication.editedDraftId}:{})}:null;
@@ -77,14 +89,13 @@ export function OpportunityMail({person,opportunity,onClose=()=>{},notify=()=>{}
  const publishedAddresses=recipientOptions(data?.source);
  const account=data?.accounts?.[selection.mailbox],canSend=account?.connected&&account.capabilities?.gmailSend===true&&!account.statusUnavailable;
  const path=action=>'opportunities/'+encodeURIComponent(oppId)+'/mail'+(action?'/'+action:'')+'?profile='+encodeURIComponent(person);
- const message=value=>applicationDocumentError(value,language)||({batch_limit_reached:'در هر دسته حداکثر ۲۰ گیرنده قابل آماده‌سازی است.',preview_unavailable:'پیش‌نمایش این گیرنده آماده نشد.',recipient_already_queued:'پیام قبلی این گیرنده در صف است.',recipient_already_sent:'برای این گیرنده قبلاً ارسال ثبت شده است.',duplicate_recipient:'این ایمیل تکراری است و جداگانه دوباره ارسال نمی‌شود.',batch_already_consumed:'این دسته قبلاً اجرا شده است؛ نتیجهٔ همان اجرا را بررسی کنید.',recipient_batch_not_current:'انتخاب‌ها تغییر کرده‌اند؛ پیش‌نمایش تازه بگیرید.',schedule_batch_limit_reached:'زمان‌بندی فعلی حداکثر سه گیرنده در هر نوبت دارد.',schedule_recipient_limit_reached:'زمان‌بندی فعلی حداکثر سه گیرنده در هر نوبت دارد.',previous_application_exists:'برای این گیرنده پیام قبلی در صف یا در سابقهٔ ارسال ثبت شده است.',recipient_request_failed:'درخواست این گیرنده کامل نشد؛ دوباره وضعیت را بررسی کنید.',batch_context_changed:'حساب یا انتخاب‌های فرم تغییر کرده‌اند؛ عملیات متوقف شد.',batch_stopped:'عملیات پیش از این گیرنده متوقف شد.'}[value]||reasons[value]||value);
+ const message=value=>storageDailyReadLimitNotice({code:value},language==='en')||applicationDocumentError(value,language)||({batch_limit_reached:'در هر دسته حداکثر ۲۰ گیرنده قابل آماده‌سازی است.',preview_unavailable:'پیش‌نمایش این گیرنده آماده نشد.',recipient_already_queued:'پیام قبلی این گیرنده در صف است.',recipient_already_sent:'برای این گیرنده قبلاً ارسال ثبت شده است.',duplicate_recipient:'این ایمیل تکراری است و جداگانه دوباره ارسال نمی‌شود.',batch_already_consumed:'این دسته قبلاً اجرا شده است؛ نتیجهٔ همان اجرا را بررسی کنید.',recipient_batch_not_current:'انتخاب‌ها تغییر کرده‌اند؛ پیش‌نمایش تازه بگیرید.',schedule_batch_limit_reached:'زمان‌بندی فعلی حداکثر سه گیرنده در هر نوبت دارد.',schedule_recipient_limit_reached:'زمان‌بندی فعلی حداکثر سه گیرنده در هر نوبت دارد.',previous_application_exists:'برای این گیرنده پیام قبلی در صف یا در سابقهٔ ارسال ثبت شده است.',recipient_request_failed:'درخواست این گیرنده کامل نشد؛ دوباره وضعیت را بررسی کنید.',batch_context_changed:'حساب یا انتخاب‌های فرم تغییر کرده‌اند؛ عملیات متوقف شد.',batch_stopped:'عملیات پیش از این گیرنده متوقف شد.'}[value]||reasons[value]||value);
  function resetReview(){setReview(null);setChecked(false);setScheduleConfirmed(false);setQueued(null);setResult(null);}
  function change(key,value){operation.current++;setForm({scope,epoch,value:{...selection,[key]:value}});resetReview();setError('');}
  async function load(){
   if(lock.current)return;lock.current=true;const request=++operation.current;setBusy('load');setError('');resetReview();
   try{
-   const accountError=()=>({statusUnavailable:true});
-   const [source,presets,cvs,primary,secondary]=await Promise.all([api(path('')),api('presets?profile='+encodeURIComponent(person)),api('cv/versions?profile='+encodeURIComponent(person)),api('google/status?profile='+encodeURIComponent(person)+'&mailbox=primary').catch(accountError),api('google/status?profile='+encodeURIComponent(person)+'&mailbox=secondary').catch(accountError)]);
+   const [source,presets,cvs,primary,secondary]=await Promise.all([api(path('')),api('presets?profile='+encodeURIComponent(person)),api('cv/versions?profile='+encodeURIComponent(person)),api('google/status?profile='+encodeURIComponent(person)+'&mailbox=primary').catch(unavailable),api('google/status?profile='+encodeURIComponent(person)+'&mailbox=secondary').catch(unavailable)]);
    if(!valid()||request!==operation.current)return;
    const templates=rows(presets),versions=rows(cvs);if(source.scheduling&&Array.isArray(source.scheduling.approvals)){setScheduleRecord(null);setScheduleUnknown(false);}setStored({scope,epoch,data:{source,presets:templates,cvs:versions,accounts:{primary,secondary}}});
    setForm(current=>{
@@ -93,13 +104,13 @@ export function OpportunityMail({person,opportunity,onClose=()=>{},notify=()=>{}
     const defaultCV=(application?versions.find(x=>x.id===gpApplication.cvVersionId):versions.find(x=>x.isDefault||x.is_default))?.id||'';
     return {scope,epoch,value:{presetId:previous&&templates.some(item=>item.id===previous.presetId)?previous.presetId:defaultPreset,cvVersionId:previous&&versions.some(item=>item.id===previous.cvVersionId)?previous.cvVersionId:defaultCV,mailbox:previous&&['primary','secondary'].includes(previous.mailbox)?previous.mailbox:'primary',recipients:previous?previous.recipients.filter(address=>published.includes(address)):published}};
    });
-  }catch(e){if(valid()&&request===operation.current)setError(message(e.message));}
+  }catch(e){if(valid()&&request===operation.current)setError(storageDailyReadLimitNotice(e,language==='en')||message(e.message));}
   finally{if(valid()){lock.current=false;setBusy('');}}
  }
  async function refreshAccounts(){
   if(lock.current||!data)return;lock.current=true;const request=++operation.current;setBusy('accounts');setError('');setReview(null);setChecked(false);setScheduleConfirmed(false);
   const read=slot=>api('google/status?profile='+encodeURIComponent(person)+'&mailbox='+slot);
-  try{const results=await Promise.allSettled([read('primary'),read('secondary')]);if(!valid()||request!==operation.current)return;const accounts={primary:results[0].status==='fulfilled'?results[0].value:{statusUnavailable:true},secondary:results[1].status==='fulfilled'?results[1].value:{statusUnavailable:true}};setStored({scope,epoch,data:{...data,accounts}});}
+  try{const results=await Promise.allSettled([read('primary'),read('secondary')]);if(!valid()||request!==operation.current)return;const accounts={primary:results[0].status==='fulfilled'?results[0].value:unavailable(results[0].reason),secondary:results[1].status==='fulfilled'?results[1].value:unavailable(results[1].reason)};setStored({scope,epoch,data:{...data,accounts}});}
   finally{if(valid()&&request===operation.current){lock.current=false;setBusy('');}}
  }
  useEffect(()=>{alive.current=true;lock.current=false;setWhen(null);setPolicyConfirmed(false);setScheduleConfirmed(false);setScheduleRecord(null);setScheduleUnknown(false);setTransportUnknown(false);setStored(null);setForm(null);setError('');load();return()=>{alive.current=false;operation.current++;};},[scope]);
@@ -112,7 +123,7 @@ export function OpportunityMail({person,opportunity,onClose=()=>{},notify=()=>{}
   lock.current=true;setBusy(kind);setError('');
   try{
    if(kind==='preview'){
-    const prepared=await prepareRecipientBatch({api,person,plans:[plan],isActive:fresh});if(!fresh())return;
+    const prepared=await prepareOpportunityPreview({person,plans:[plan],isActive:fresh});if(!fresh())return;
     if(prepared.entries.some(entry=>email(entry.sender)!==email(expected)))throw Error('sender_connection_changed');
     setReview({scope,epoch,payloadKey:selectedKey,prepared,data:prepared.entries[0]?.preview||null});setChecked(false);setQueued(null);setResult(null);return;
    }
@@ -123,7 +134,7 @@ export function OpportunityMail({person,opportunity,onClose=()=>{},notify=()=>{}
    setResult({scope,epoch,items:sent.results});if(sent.unknown)setTransportUnknown(true);
    const count=sent.results.filter(item=>item.status==='sent').length;
    notify(kind==='queue'?'نتیجهٔ ثبت پیام‌های انتخاب‌شده در صف آماده است؛ ایمیلی ارسال نشد.':count?`${count.toLocaleString(interfaceLocale('fa-IR'))} ایمیل ارسال شد؛ نتیجهٔ هر گیرنده را ببینید.`:'ارسال تازه‌ای تأیید نشد؛ نتیجهٔ هر گیرنده را بررسی کنید.');
-  }catch(e){if(fresh()){setError(message(e.message));if(kind==='preview')resetReview();else setTransportUnknown(true);}}
+  }catch(e){if(fresh()){setError(storageDailyReadLimitNotice(e,language==='en')||message(e.message));if(kind==='preview')resetReview();else setTransportUnknown(true);}}
   finally{if(valid()){lock.current=false;setBusy('');}}
  }
  async function enableSchedulePolicy(){
@@ -139,21 +150,23 @@ export function OpportunityMail({person,opportunity,onClose=()=>{},notify=()=>{}
    const source=await api(path(''));if(!valid()||request!==operation.current)return;
    setStored({scope,epoch,data:{...data,source}});setPolicyConfirmed(false);setChecked(false);setScheduleConfirmed(false);
    notify('امکان زمان‌بندی فعال شد؛ ارسال هر پیام همچنان تأیید جداگانه می‌خواهد.');
-  }catch(e){if(valid()&&request===operation.current)setError(message(e.message));}
+  }catch(e){if(valid()&&request===operation.current)setError(storageDailyReadLimitNotice(e,language==='en')||message(e.message));}
   finally{if(valid()){lock.current=false;setBusy('');}}
  }
- async function schedule(){
-  if(lock.current||scheduleLocked||!preview||!checked||!reviewedReady||queue||!canSend||!scheduling?.enabled||!scheduling?.modeReady||scheduling.sourceEligible===false||!scheduleConfirmed||invalidTime||timeInvalid||selection.recipients.length>3)return;
-  const request=++operation.current,selectedKey=payloadKey,fixedWhen=when;
+ const canSchedule=Boolean(scheduling?.enabled&&scheduling?.modeReady&&scheduling?.sourceEligible!==false&&selection.recipients.length<=3);
+ async function schedule(quickTime){
+  const instant=quickTime||when,delta=Date.parse(instant)-Date.now();
+  if(lock.current||scheduleLocked||!preview||!checked||!reviewedReady||queue||!canSend||!canSchedule||(!quickTime&&(!scheduleConfirmed||invalidTime||timeInvalid))||!Number.isFinite(delta)||delta<=15000||delta>23.5*3600000)return;
+  const request=++operation.current,selectedKey=payloadKey,fixedWhen=instant;
   const fresh=()=>valid()&&operation.current===request&&latest.current===selectedKey;
-  lock.current=true;setBusy('schedule');setError('');setQueued({scope,epoch,payloadKey:selectedKey,consumed:true});setChecked(false);setScheduleConfirmed(false);
+  lock.current=true;setBusy('schedule');setError('');setQueued({scope,epoch,payloadKey:selectedKey,consumed:true,kind:'schedule'});setChecked(false);setScheduleConfirmed(false);
   try{
    const scheduled=await scheduleRecipientBatch({api,person,prepared:preview.prepared,isActive:fresh,confirmReviewed:true,confirmSend:true,sendAfterISO:fixedWhen,onProgress:(item,items)=>{if(fresh())setResult({scope,epoch,items:[...items]});}});
    if(!fresh())return;
    const approvals=scheduled.results.map(item=>item.approval).filter(Boolean);
    setScheduleRecord({scope,epoch,approvals});setResult({scope,epoch,items:scheduled.results});if(scheduled.unknown)setScheduleUnknown(true);
    notify(approvals.length?`${approvals.length.toLocaleString(interfaceLocale('fa-IR'))} زمان‌بندی ثبت شد؛ وضعیت هر گیرنده را ببینید.`:'زمان‌بندی تازه‌ای تأیید نشد؛ وضعیت را بازخوانی کنید.');
-  }catch(e){if(fresh()){setError(message(e.message));setScheduleUnknown(true);}}
+  }catch(e){if(fresh()){setError(storageDailyReadLimitNotice(e,language==='en')||message(e.message));setScheduleUnknown(true);}}
   finally{if(valid()){lock.current=false;setBusy('');}}
  }
  async function cancelSchedule(approval){
@@ -166,21 +179,21 @@ export function OpportunityMail({person,opportunity,onClose=()=>{},notify=()=>{}
    setScheduleRecord({scope,epoch,approvals:[...localSchedules.filter(item=>item.id!==approval.id),{...approval,...result}]});setChecked(false);setScheduleConfirmed(false);resetReview();
    const source=await api(path(''));if(!valid()||request!==operation.current)return;
    setStored({scope,epoch,data:{...data,source}});setScheduleRecord(null);setScheduleUnknown(false);notify('زمان‌بندی لغو شد. برای ارسال دیگر، پیش‌نمایش تازه بگیرید.');
-  }catch(e){if(valid()&&request===operation.current){setError(message(e.message));setScheduleUnknown(true);}}
+  }catch(e){if(valid()&&request===operation.current){setError(storageDailyReadLimitNotice(e,language==='en')||message(e.message));setScheduleUnknown(true);}}
   finally{if(valid()){lock.current=false;setBusy('');}}
  }
  const scheduleDate=value=>{try{return new Intl.DateTimeFormat(interfaceLocale('fa-IR-u-ca-persian'),{timeZone:'Asia/Tehran',dateStyle:'medium',timeStyle:'short'}).format(new Date(value));}catch{return 'زمان نیازمند بررسی';}};
- async function downloadCV(){if(!selection.cvVersionId||lock.current)return;lock.current=true;setBusy('cv');const request=++operation.current;try{const response=await apiResponse('cv/export?profile='+encodeURIComponent(person)+'&id='+encodeURIComponent(selection.cvVersionId)+'&format=docx'),blob=await response.blob();if(!valid()||request!==operation.current)return;const href=URL.createObjectURL(blob),link=document.createElement('a');link.href=href;link.download=person+'-application-cv.docx';link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);}catch(e){if(valid())setError(message(e.message));}finally{if(valid()){lock.current=false;setBusy('');}}}
+ async function downloadCV(){if(!selection.cvVersionId||lock.current)return;lock.current=true;setBusy('cv');const request=++operation.current;try{const response=await apiResponse('cv/export?profile='+encodeURIComponent(person)+'&id='+encodeURIComponent(selection.cvVersionId)+'&format=docx'),blob=await response.blob();if(!valid()||request!==operation.current)return;const href=URL.createObjectURL(blob),link=document.createElement('a');link.href=href;link.download=person+'-application-cv.docx';link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);}catch(e){if(valid())setError(storageDailyReadLimitNotice(e,language==='en')||message(e.message));}finally{if(valid()){lock.current=false;setBusy('');}}}
  const contacts=(data?.source?.recipientDetails||[]).filter(item=>selection.recipients.includes(email(item.value)));
  const cvLabel=data?.cvs.find(item=>item.id===selection.cvVersionId)?.name||'رزومهٔ انتخاب‌شده';
- const schedulePanel=<details className="opportunity-mail-schedule"><summary><CalendarClock size={17}/> زمان‌بندی ارسال</summary>
+ const schedulePanel=<details className="opportunity-mail-schedule" open={Boolean(!canSchedule&&scheduling?.enabled&&!scheduling.modeReady)}><summary><CalendarClock size={17}/>{canSchedule?t('زمان‌بندی ارسال با تقویم','Schedule using the calendar'):t('تنظیمات زمان‌بندی ارسال','Schedule settings')}</summary>
   {!scheduling?.enabled?<p className="notice">زمان‌بندی در سرور فعال نیست؛ ارسال دستی در دسترس است.</p>:scheduling.sourceEligible===false?<p className="notice">این منبع هنوز شرایط زمان‌بندی خودکار را ندارد؛ تازگی و اعتبار آن باید در سرور تأیید شود. ارسال دستی پس از بازبینی در دسترس است.</p>:!scheduling.modeReady?<div className="notice"><p>زمان‌بندی برای حساب شما خاموش است. فعال‌کردن این گزینه به‌تنهایی ایمیلی ارسال نمی‌کند؛ هر پیام را جداگانه تأیید می‌کنید.</p><label className="checkline"><input type="checkbox" checked={policyConfirmed} disabled={!!busy} onChange={e=>setPolicyConfirmed(e.target.checked)}/>اجازه می‌دهم پیام‌هایی که جداگانه تأیید می‌کنم، در زمان انتخابی ارسال شوند.</label><button type="button" className="secondary" disabled={!!busy||!policyConfirmed} onClick={enableSchedulePolicy}>{busy==='policy'?'در حال فعال‌سازی…':'فعال‌کردن زمان‌بندیِ تأییدشده برای حساب من'}</button><button type="button" className="text-button" onClick={onOpenSettings}>تنظیمات زمان‌بندی</button></div>:<fieldset disabled={!!busy} className="opportunity-mail-calendar">
    <legend>چه زمانی ارسال شود؟</legend><button type="button" className="text-button" onClick={()=>setWhen(new Date(Date.now()+3600000).toISOString())}>یک ساعت دیگر</button>
    <DualCalendar value={when} onChange={setWhen} timezone={zone} onTimezoneChange={setZone} onValidityChange={setInvalidTime}/>
    {selection.recipients.length>3&&<p className="notice">زمان‌بندی فعلی حداکثر سه گیرنده در هر نوبت دارد و سقف روزانهٔ حساب هم بررسی می‌شود؛ تعداد گیرندگان را کاهش دهید.</p>}{when&&(timeInvalid||invalidTime)&&<p className="notice" role="alert">زمان را بین ۱۵ ثانیه و ۲۳٫۵ ساعت آینده انتخاب کنید.</p>}
    <p className="section-help">ارسال در نوبت سرور پس از زمان انتخابی انجام می‌شود؛ حداکثر ۳۰ دقیقه فرصت دارد.</p>
    <label className="checkline"><input type="checkbox" checked={scheduleConfirmed} disabled={!checked||timeInvalid||invalidTime||selection.recipients.length>3} onChange={e=>setScheduleConfirmed(e.target.checked)}/>اجازه می‌دهم همین متن و رزومه، از همین صندوق به گیرندگان انتخاب‌شده، در زمان انتخابی ارسال شود.</label>
-   <button type="button" className="primary" disabled={!!busy||!checked||!scheduleConfirmed||timeInvalid||invalidTime||scheduleLocked||!canSend||selection.recipients.length>3} onClick={schedule}><CalendarClock size={16}/>{busy==='schedule'?'در حال ثبت…':'ثبت زمان‌بندی ایمیل‌های انتخاب‌شده'}</button>
+   <button type="button" className="primary" disabled={!!busy||!checked||!scheduleConfirmed||timeInvalid||invalidTime||scheduleLocked||!canSend||selection.recipients.length>3} onClick={()=>schedule()}><CalendarClock size={16}/>{busy==='schedule'?'در حال ثبت…':'ثبت زمان‌بندی ایمیل‌های انتخاب‌شده'}</button>
   </fieldset>}
  </details>;
  const additionalInfo=<>
@@ -192,12 +205,18 @@ export function OpportunityMail({person,opportunity,onClose=()=>{},notify=()=>{}
  </>;
  // Missing setup leads to the relevant control. Only an in-flight or consumed
  // operation disables this action; the transport still enforces every guard.
+ const quickSchedule=preview&&!queue&&!scheduleLocked&&canSchedule&&<ScheduleMailAction
+  key={preview.prepared.entries.map(e=>e.preview.reviewHash).join(':')} onSchedule={schedule}
+  disabled={!!busy||!checked||!reviewedReady||!canSend}
+  summary={<><bdi>{account?.email}</bdi> → <bdi>{selection.recipients.join(', ')}</bdi></>}/>;
  const sendDisabled=!!busy||!!queue||scheduleLocked||containsExistingQueue;
+ const scheduledCount=last.filter(item=>item.status==='scheduled').length,scheduledAll=queue?.kind==='schedule'&&scheduledCount===selection.recipients.length&&!busy;
  const sentCount=last.filter(item=>item.status==='sent').length,unknownOutcome=transportUnknown||last.some(item=>['delivery_unknown','queue_unknown','sending'].includes(item.status));
- const sentAll=Boolean(queue&&queue.kind==='send'&&!busy&&selection.recipients.length&&sentCount===selection.recipients.length&&!unknownOutcome),outcome=busy==='send'?'sending':sentAll?'sent':unknownOutcome?'unknown':queue?'partial':'ready';
- const sendLabel=busy==='send'?t('در حال ارسال…','Sending…'):busy?t('در حال آماده‌سازی…','Preparing…'):sentAll?t('ارسال شد','Sent'):queue?queue.kind==='queue'?t('در صف؛ ارسال نشده','Queued; not sent'):t('نتیجهٔ ارسال را بررسی کنید','Review the send results'):preview&&checked&&reviewedReady?t('تأیید و ارسال ایمیل و رزومه','Confirm and send email and CV'):t('ارسال ایمیل و رزومه','Send email and CV');
+ const sentAll=Boolean(queue&&queue.kind==='send'&&!busy&&selection.recipients.length&&sentCount===selection.recipients.length&&!unknownOutcome),outcome=scheduledAll?'scheduled':busy==='send'?'sending':sentAll?'sent':unknownOutcome?'unknown':queue?'partial':'ready';
+ const sendLabel=queue?.kind==='schedule'?(busy?t('در حال زمان‌بندی…','Scheduling…'):scheduledAll?t('زمان‌بندی شد','Scheduled'):t('نتیجهٔ زمان‌بندی را بررسی کنید','Check scheduling results')):busy==='send'?t('در حال ارسال…','Sending…'):busy?t('در حال آماده‌سازی…','Preparing…'):sentAll?t('ارسال شد','Sent'):queue?queue.kind==='queue'?t('در صف؛ ارسال نشده','Queued; not sent'):t('نتیجهٔ ارسال را بررسی کنید','Review the send results'):preview&&checked&&reviewedReady?t('تأیید و ارسال ایمیل و رزومه','Confirm and send email and CV'):t('ارسال ایمیل و رزومه','Send email and CV');
  const missingRecipients=Boolean(data&&!data.source.publishedRecipients?.length);
- const sendHint=queue?'نتیجهٔ این نوبت پایین نمایش داده می‌شود.':scheduleLocked?'ابتدا وضعیت ارسال یا زمان‌بندی قبلی را بررسی کنید.':containsExistingQueue?'پیام قبلی در صف است؛ آن را در مرکز مکاتبات بررسی کنید.':!data?(busy?'در حال دریافت…':'اطلاعات آماده نشد؛ برای دریافت دوباره، ارسال را بزنید.'):missingRecipients?'ایمیل منتشرشده هنوز پیدا نشده است؛ لینک درخواست مرکز را ببینید.':account?.statusUnavailable?'وضعیت Gmail دریافت نشد؛ ابتدا وضعیت فرستنده را دوباره بررسی کنید.':!canSend?'ابتدا Gmail همین حساب را متصل کنید یا فرستندهٔ متصل را انتخاب کنید.':!selection.presetId||!selection.cvVersionId?reasons.preset_and_cv_required:!selection.recipients.length?'حداقل یک گیرنده از فهرست همین آگهی انتخاب کنید.':!preview?'۱. پیش‌نمایش را باز کنید؛ ۲. متن و رزومه را تأیید کنید؛ ۳. ارسال نهایی را بزنید.':!reviewedReady?'گیرندگان مسدودشده را بردارید و پیش‌نمایش تازه بگیرید.':!checked?'متن و رزومه را بخوانید و تیک بازبینی را بزنید.':'آمادهٔ ارسال از صندوق انتخاب‌شده به گیرندگان همین آگهی.';
+ const pauseNotice=storageDailyReadLimitNotice(account?.pause,language==='en');
+ const sendHint=pauseNotice|| (scheduledAll?t('زمان‌بندی شد. برای تغییر ساعت به پیش‌نویس‌ها و زمان‌بندی بروید.','Scheduled. Change the time in Drafts & scheduled.'):queue?'نتیجهٔ این نوبت پایین نمایش داده می‌شود.':scheduleLocked?'ابتدا وضعیت ارسال یا زمان‌بندی قبلی را بررسی کنید.':containsExistingQueue?'پیام قبلی در صف است؛ آن را در مرکز مکاتبات بررسی کنید.':!data?(busy?'در حال دریافت…':'اطلاعات آماده نشد؛ برای دریافت دوباره، ارسال را بزنید.'):missingRecipients?'ایمیل منتشرشده هنوز پیدا نشده است؛ لینک درخواست مرکز را ببینید.':account?.statusUnavailable?'وضعیت Gmail دریافت نشد؛ ابتدا وضعیت فرستنده را دوباره بررسی کنید.':!canSend?'ابتدا Gmail همین حساب را متصل کنید یا فرستندهٔ متصل را انتخاب کنید.':!selection.presetId||!selection.cvVersionId?reasons.preset_and_cv_required:!selection.recipients.length?'حداقل یک گیرنده از فهرست همین آگهی انتخاب کنید.':!preview?'۱. پیش‌نمایش را باز کنید؛ ۲. متن و رزومه را تأیید کنید؛ ۳. ارسال نهایی را بزنید.':!reviewedReady?'گیرندگان مسدودشده را بردارید و پیش‌نمایش تازه بگیرید.':!checked?'متن و رزومه را بخوانید و تیک بازبینی را بزنید.':'آمادهٔ ارسال از صندوق انتخاب‌شده به گیرندگان همین آگهی.');
  function focusStep(target,control){const node=target.current;node?.scrollIntoView({behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'center'});(control?node?.querySelector(control):node)?.focus({preventScroll:true});}
  function primarySend(){
   if(sendDisabled)return;
@@ -213,7 +232,7 @@ export function OpportunityMail({person,opportunity,onClose=()=>{},notify=()=>{}
  }
  return <section className={'opportunity-mail panel'+(compact?' opportunity-mail-compact':'')} aria-label="مکاتبه دربارهٔ همین فرصت" dir="rtl">
   <div className="section-head"><h3><Mail size={19}/>{compact?'ارسال یا زمان‌بندی':'درخواست برای همین فرصت'}</h3><button type="button" className={compact?'text-button':'icon'} onClick={onClose} aria-label={compact?'بازگشت به متن':'بستن مکاتبه'}>{compact?<><ArrowRight size={16}/>بازگشت به متن</>:<X size={18}/>}</button></div>
-  <FloatingSendDock><div className="send-action-dock send-action-dock-inline" aria-label="اقدام ارسال همین آگهی"><div><strong>{preview?t('۲ · تأیید و ارسال برای همین آگهی','2 · Confirm and send for this advertisement'):t('ارسال برای همین آگهی','Send for this advertisement')}</strong><small id={'send-hint-'+oppId} role="status">{sendHint}</small>{queue&&<span className="send-progress-summary" data-outcome={outcome} role="status">{t('ارسال تأییدشده: ','Confirmed sends: ')}{sentCount.toLocaleString(interfaceLocale('fa-IR'))}{t(' از ',' of ')}{selection.recipients.length.toLocaleString(interfaceLocale('fa-IR'))}{unknownOutcome&&t('؛ بعضی نتیجه‌ها نامشخص است','; some outcomes are unknown')}</span>}</div><button type="button" className="primary send-execute-button" data-delivery-state={outcome} disabled={sendDisabled} aria-busy={Boolean(busy)} aria-describedby={'send-hint-'+oppId} onClick={primarySend}>{busy?<RefreshCw size={17} className="spin"/>:<Send size={17}/>}<span>{sendLabel}</span></button></div></FloatingSendDock>
+  <FloatingSendDock><div className="send-action-dock send-action-dock-inline" aria-label="اقدام ارسال همین آگهی"><div><strong>{preview?t('۲ · تأیید و ارسال برای همین آگهی','2 · Confirm and send for this advertisement'):t('ارسال برای همین آگهی','Send for this advertisement')}</strong><small id={'send-hint-'+oppId} role="status">{sendHint}</small>{queue&&<span className="send-progress-summary" data-outcome={outcome} role="status">{queue.kind==='schedule'?t('زمان‌بندی شد ','Scheduled '):t('ارسال تأییدشده: ','Confirmed sends: ')}{(queue.kind==='schedule'?scheduledCount:sentCount).toLocaleString(interfaceLocale('fa-IR'))}{t(' از ',' of ')}{selection.recipients.length.toLocaleString(interfaceLocale('fa-IR'))}{unknownOutcome&&t('؛ بعضی نتیجه‌ها نامشخص است','; some outcomes are unknown')}</span>}</div><div className="mail-dock-controls"><button type="button" className="primary send-execute-button" data-delivery-state={outcome} disabled={sendDisabled} aria-busy={Boolean(busy)} aria-describedby={'send-hint-'+oppId} onClick={primarySend}>{busy?<RefreshCw size={17} className="spin"/>:<Send size={17}/>}<span>{sendLabel}</span></button>{quickSchedule}</div></div></FloatingSendDock>
   {!compact&&<p><MixedText>{data?.source?.title||opportunity?.title||'فرصت انتخاب‌شده'}</MixedText></p>}
   <div className="opportunity-mail-actions opportunity-mail-context-actions">{sourceURL&&<a href={sourceURL} target="_blank" rel="noreferrer">اصل آگهی <ExternalLink size={14}/></a>}<button type="button" className="text-button" onClick={onOpenSettings}>تنظیمات حساب</button><button type="button" className="text-button" disabled={!!busy} onClick={load}><RefreshCw size={14}/> بازخوانی وضعیت</button></div>
   {error&&<p className="notice" role="alert"><MixedText>{message(error)}</MixedText></p>}
@@ -234,7 +253,7 @@ export function OpportunityMail({person,opportunity,onClose=()=>{},notify=()=>{}
      <fieldset className="opportunity-recipient-picker" ref={recipientTarget} disabled={recipientsLocked}><legend>گیرندگان · {selection.recipients.length.toLocaleString(interfaceLocale('fa-IR'))} انتخاب‌شده</legend><div className="opportunity-recipient-actions"><button type="button" className="text-button" onClick={()=>change('recipients',publishedAddresses)}>انتخاب همه</button><button type="button" className="text-button" onClick={()=>change('recipients',[])}>برداشتن همه</button></div><div className="opportunity-recipient-list">{publishedAddresses.map(address=><label key={address} className="checkline"><input type="checkbox" checked={selection.recipients.includes(address)} onChange={e=>change('recipients',e.target.checked?[...selection.recipients,address]:selection.recipients.filter(item=>item!==address))}/><span><bdi dir="ltr">{address}</bdi><small className="recipient-role">{roleLabels[recipientRole(data.source,address)]||roleLabels.unknown}</small></span></label>)}</div><p className="section-help">همهٔ ایمیل‌های منتشرشده ابتدا انتخاب‌اند؛ برای هر گیرنده ایمیل جدا فرستاده می‌شود.</p></fieldset>
     </div>
     {compact&&application&&<p className="opportunity-mail-attachment"><FileText size={15}/><MixedText>{cvLabel}</MixedText><button type="button" className="text-button" disabled={!!busy||!selection.cvVersionId} onClick={downloadCV}>دریافت رزومه</button></p>}
-    {account?.statusUnavailable?<p className="notice">وضعیت Gmail دریافت نشد؛ این خطا به معنی قطع اتصال نیست. <button type="button" className="text-button" disabled={!!busy} onClick={refreshAccounts}>بررسی دوبارهٔ وضعیت Gmail</button></p>:!canSend&&<p className="notice">اتصال و اجازهٔ ارسال Gmail همین صندوق لازم است. <button type="button" className="text-button" onClick={onOpenSettings}>اتصال Gmail برای ارسال</button></p>}
+    {pauseNotice?<p className="notice">{pauseNotice}</p>:account?.statusUnavailable?<p className="notice">وضعیت Gmail دریافت نشد؛ این خطا به معنی قطع اتصال نیست. <button type="button" className="text-button" disabled={!!busy} onClick={refreshAccounts}>بررسی دوبارهٔ وضعیت Gmail</button></p>:!canSend&&<p className="notice">اتصال و اجازهٔ ارسال Gmail همین صندوق لازم است. <button type="button" className="text-button" onClick={onOpenSettings}>اتصال Gmail برای ارسال</button></p>}
     {account?.error&&<p className="notice"><MixedText>{account.error}</MixedText></p>}
     {!selection.presetId&&<p className="notice">{application?'قالب A/B/C انتخاب‌شده در این حساب موجود نیست؛ از «تنظیمات حساب» قالب‌های آرش را اضافه کنید.':'قالب ایمیل را انتخاب کنید؛ اگر فهرست خالی است، از تنظیمات حساب قالب بسازید.'}</p>}
     {!selection.cvVersionId&&<p className="notice">{application?'به متن نامه برگردید و نسخهٔ رزومه را انتخاب کنید.':'نسخهٔ رزومهٔ پیوست را انتخاب کنید.'}</p>}
@@ -244,6 +263,7 @@ export function OpportunityMail({person,opportunity,onClose=()=>{},notify=()=>{}
      {containsExistingQueue&&<p className="notice">برای بعضی گیرندگان پیام قبلی در صف است؛ ارسال دستی دوباره انجام نمی‌شود. برای اقدام روی آن پیام، مرکز مکاتبات را باز کنید یا پس از لغو برنامهٔ قبلی، زمان‌بندی تازه تعیین کنید.</p>}{preview.prepared.entries.map((entry,index)=><details className="opportunity-recipient-preview" key={entry.id} open={index===0}><summary><bdi dir="ltr">{entry.recipient}</bdi> · متن و پیوست</summary><div className="opportunity-mail-envelope"><span>از <bdi dir="ltr">{entry.sender}</bdi></span></div><ApplicationMailPreview message={entry.preview.message} coverLetter={entry.preview.coverLetter} attachments={entry.preview.attachments} legacyAttachmentName={!entry.preview.attachments?.length?entry.preview.recipients[0]?.attachmentName:null}/></details>)}
      {!queue&&!scheduleLocked&&<><label className="checkline"><input type="checkbox" checked={checked} disabled={!!busy||!reviewedReady} onChange={e=>{setChecked(e.target.checked);setScheduleConfirmed(false);}}/>{t('گیرندگان، متن ایمیل و همهٔ پیوست‌های نمایش‌داده‌شده را بررسی کردم.','I reviewed the recipients, email body and every attachment shown.')}
 </label><div className="opportunity-mail-send-actions"><button type="button" className="primary" disabled={!!busy||!checked||!reviewedReady||containsExistingQueue} onClick={()=>action('send')}><Send size={16}/>{busy==='send'?'در حال ارسال…':'ارسال ایمیل و رزومه به گیرندگان انتخاب‌شده'}</button>
+      {quickSchedule}
       {preview.prepared.entries.length>0&&<SaveMailDraft person={person} disabled={!!busy} drafts={preview.prepared.entries.map(entry=>publicMailDraft(entry,opportunity?.title))}/>}
       {!compact&&<button type="button" className="text-button" disabled={!!busy||!checked||!reviewedReady||containsExistingQueue} onClick={()=>action('queue')}>فقط ذخیره در صف؛ بدون ارسال</button>}</div>{schedulePanel}</>}
     </div>}

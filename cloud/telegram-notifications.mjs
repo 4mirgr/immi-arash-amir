@@ -1,3 +1,4 @@
+import {hasOptionalTable} from './optional-table.mjs';
 import {gpTitleSql} from './opportunity-store.mjs';
 // Explicitly linked private chats only. Public opportunities never contain mail/CV content.
 import {checkAutomationMembership} from './automation-membership.mjs';
@@ -293,7 +294,7 @@ export async function dispatchMailOpportunityNotifications(env,{fetcher=fetch,no
  try{config(env);}catch{return {configured:false,attempted:0,status:'setup_required'};}
  if(!Number.isSafeInteger(now)||now<0)return {configured:true,attempted:0,status:'invalid_scheduled_time'};
  const db=env.GOOGLE_DB;
- const exists=await stmt(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='private_mail_opportunities'").first();
+ const exists=await hasOptionalTable(db,'private_mail_opportunities');
  if(!exists)return {configured:true,attempted:0,status:'mail_storage_required'};
  const bot=await stmt(db,"SELECT identity_hash,registration_hash FROM telegram_bot_state WHERE id='bot'").first(),cfg=config(env);
  if(!bot||bot.identity_hash!==await hash(env.TELEGRAM_BOT_TOKEN)||bot.registration_hash!==await registrationHash(env,cfg.webhook))return {configured:true,attempted:0,status:'bot_verification_required'};

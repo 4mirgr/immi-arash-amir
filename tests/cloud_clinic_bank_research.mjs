@@ -81,3 +81,26 @@ test('a failed historical upgrade backs off and preserves the original source ob
  assert.equal((await dispatchClinicBankReading(f.env,async()=>{calls++;throw Error('backoff');},upgradeTick+900000,member)).processed,0);assert.equal(calls,1);
  const response=await handleClinicBankRequest(new Request('https://app.example/api/clinic-bank/items'),f.env,{userId:owner,profileId:'arash'});assert((await response.json()).items[0].stale);
 });
+
+test('upgrade rotation bounds JSON reads, reaches the last partial window and falls back to due sites',async()=>{
+ const f=fixture(),tick=900000,count=6801,windows=Math.ceil(count/64);
+ const first=Math.ceil(at/(tick*windows))*tick*windows;
+ const future=first+CLINIC_BANK_REFRESH_MS;
+ const insert=f.db.prepare(`INSERT INTO clinic_bank_leads(id,owner_id,profile_id,url,status,available_at,result_json,created_at,updated_at)
+  VALUES(?,?,'arash',?,'public_contacts_found',?,?,?,?)`);
+ for(let i=1;i<=count;i++)insert.run('site_'+i,owner,'https://site'+i+'.example/',future,
+  JSON.stringify({research:{version:i===count?1:CLINIC_RESEARCH_VERSION}}),String(at),String(at));
+ let inspected=0;
+ f.db.function('json_valid',value=>{inspected++;JSON.parse(value);return 1;});
+ const simple=async url=>url.endsWith('/robots.txt')?new Response(null,{status:404}):html('<main>Community medical clinic.</main>');
+ // Missing candidates must not expand the upgrade probe to the entire bank.
+ assert.equal((await dispatchClinicBankReading(f.env,simple,first,member)).processed,0);
+ assert.equal(inspected,64);
+ seed(f.db,'a','https://a.example/');seed(f.db,'b','https://b.example/');
+ const ordinary=await dispatchClinicBankReading(f.env,simple,first+tick,member);
+ assert.deepEqual(ordinary.receipts.map(row=>row.id),['a','b']);
+ assert.equal(inspected,128);
+ const last=await dispatchClinicBankReading(f.env,simple,first+(windows-1)*tick,member);
+ assert.deepEqual(last.receipts.map(row=>row.id),['site_'+count]);
+ assert(inspected<=193,'only one more bounded slice and an atomic recheck');
+});

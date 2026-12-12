@@ -30,6 +30,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     from datetime import datetime, timedelta, timezone
     page.on('pageerror',lambda e:errors.append(str(e)))
     page.on('dialog',lambda d:d.accept())
+    pause=False
     def route(r):
         parsed=urlparse(r.request.url)
         path=parsed.path
@@ -44,6 +45,8 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
             if path=='/api/panel-drafts':
                 return r.fulfill(json={'drafts':[draft,dict(draft,id='other',profileId='foreign',subject='Wrong owner')]})
             assert path=='/api/mail-automation/scheduler' and 'details=true' in parsed.query
+            if pause:
+                return r.fulfill(status=503,json={'error':'storage_daily_read_limit','retryAfterSeconds':180})
             return r.fulfill(json={'profileId':owner,'approvals':[scheduled,dict(scheduled,id='old',status='sent')]})
         v=r.request.post_data_json
         writes.append((path,v))
@@ -89,5 +92,16 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         expect(page.locator('.library-edit textarea').last).to_have_value('My cover')
         assert [w[0].split('/')[-1] for w in writes]==['panel-drafts','delete','reschedule','panel-drafts','cancel']
         assert not errors,errors
+    pause=True
+    writes.clear()
+    page.reload()
+    expect(page.get_by_text('Scheduling is paused.',exact=False)).to_be_visible()
+    expect(page.get_by_role('button',name='Copy body for Gmail')).to_be_visible()
+    click('Edit')
+    page.locator('.library-edit textarea').fill('Still editable')
+    click('Save changes')
+    expect(page.locator('.library-edit')).to_have_count(0)
+    assert [w[0] for w in writes]==['/api/panel-drafts']
+    assert not errors,errors
     browser.close()
     print('PASS: owner-only library, editing, deletion, rescheduling and conversion without sending.')

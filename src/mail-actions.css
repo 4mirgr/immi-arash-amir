@@ -16,3 +16,15 @@ dialog.mail-time-dialog::backdrop{background:#020c1acd;backdrop-filter:blur(4px)
 .mail-time-dialog .mail-time-confirm{width:100%;position:sticky;bottom:0;z-index:1}
 .mail-time-dialog .mail-time-fields strong{overflow-wrap:anywhere}
 @media(max-width:460px){dialog.mail-time-dialog{padding:.65rem}.mail-time-dialog .mail-time-fields section{padding:.45rem!important}.mail-time-dialog .mail-time-fields button{font-size:.82rem}.mail-time-dialog .mail-time-fields button[aria-pressed]{line-height:1.25}}
+.mail-time-dialog .mail-time-quick{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.4rem;align-items:stretch}
+.mail-time-dialog .mail-time-quick button{min-height:44px;line-height:1.55;overflow-wrap:anywhere;display:flex;align-items:center;justify-content:center;gap:.45rem}
+.mail-time-dialog .mail-time-morning{grid-column:1/-1;color:var(--accent);border-color:var(--accent)}
+.mail-time-dialog .mail-time-morning[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 15%,var(--panel))}
+.mail-time-local{border-radius:.85rem;background:var(--dompet-input);border:1px solid var(--line);margin-block:.7rem;padding:.7rem .85rem;font-size:.92em;line-height:1.7}
+.mail-time-local>div{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.25rem .55rem}
+.mail-time-local bdi{font-variant-numeric:tabular-nums;color:var(--accent);font-weight:650}
+.mail-time-dialog .mail-time-custom{margin:0 0 .7rem;padding:0;border:0;background:none}
+.mail-time-dialog .mail-time-custom>summary{display:list-item;cursor:pointer;line-height:1.65;padding:.55rem .35rem;font-size:.92em}
+.send-action-stack .send-action-dock>.mail-dock-controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
+.send-action-stack button.mail-schedule-button,.mail-opportunity-batch-dialog>footer button.mail-schedule-button{display:inline-flex;align-items:center;justify-content:center;border:1px solid #53c9d6;background:var(--panel);color:var(--accent);gap:.4rem;min-height:44px;padding:.55rem .7rem;white-space:normal;line-height:1.45;overflow-wrap:anywhere}
+@media(max-width:640px){.send-action-stack .send-action-dock>.mail-dock-controls{display:grid;grid-template-columns:minmax(0,1fr);gap:.35rem}.send-action-stack .mail-dock-controls .mail-schedule-button{font-size:.8rem;margin:0;padding:.3rem}.send-action-stack .mail-time-dialog .mail-time-fields button{width:auto}.mail-time-dialog .mail-time-summary{max-height:18dvh;overflow-y:auto}}

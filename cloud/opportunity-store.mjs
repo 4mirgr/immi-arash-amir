@@ -263,13 +263,27 @@ function contactDiscovery(item,rootPages,childPages,enrichment,ms){
 export async function enrichReadPages(db,rows,profile,ms,enabled){
  // Provider/import data can never populate this server-verified evidence field.
  const items=rows.map(row=>({...editionView(row,ms),clinicEvidence:[]}));if(!enabled||!items.length)return items.map(item=>assessEdition(item,profile));
- const urls=JSON.stringify(items.map(item=>item.url));
- let queueStates=[];try{queueStates=await all(db,"SELECT id,url,country,status,read_at,data,lease_until FROM public_page_queue WHERE (url IN (SELECT value FROM json_each(?)) OR json_extract(data,'$.parentPageId') IN (SELECT id FROM public_page_queue WHERE url IN (SELECT value FROM json_each(?)))) AND (profile_scope='both' OR ?='amir') LIMIT 500",urls,urls,profile);}catch{/* Missing public queue has no implied running lookup. */}
+ const urls=JSON.stringify([...new Set(items.map(item=>item.url))]);
+ // +id keeps the parent comparison at SQLite expression affinity so the
+ // optional JSON parent index can serve the lookup as well as the URL index.
+ let queueStates=[];try{queueStates=await all(db,`SELECT id,url,country,status,read_at,data,lease_until
+  FROM public_page_queue WHERE (url IN (SELECT value FROM json_each(?))
+   OR CASE WHEN json_valid(data) THEN json_extract(data,'$.parentPageId') END
+    IN (SELECT +id FROM public_page_queue WHERE url IN (SELECT value FROM json_each(?))))
+   AND (profile_scope='both' OR ?='amir') LIMIT 500`,urls,urls,profile);}catch{/* Missing public queue has no implied running lookup. */}
  for(const row of queueStates)row.parsedData=parsePageData(row.data);
  const rootPages=new Map(queueStates.map(row=>[readingKey(row),row])),childPages=indexChildren(queueStates,row=>row.parsedData.parentPageId);
  const discovery=(item,enrichment)=>contactDiscovery(item,rootPages,childPages,enrichment,ms);
  const withDiscovery=item=>({...assessEdition(item,profile),contactDiscovery:discovery(item,null)});
- const readings=await all(db,"SELECT q.id AS page_id,q.url,q.country,q.status,q.read_at,c.read_at AS content_read_at,c.status AS content_status,c.text,e.analysis,e.read_at AS evidence_read_at FROM public_page_queue q JOIN public_page_content c ON c.page_id=q.id LEFT JOIN public_page_evidence e ON e.page_id=q.id AND e.profile_id=? WHERE q.url IN (SELECT value FROM json_each(?)) AND q.status IN ('read','read_partial') AND (q.profile_scope='both' OR ?='amir')",profile,urls,profile);
+ // Start with the requested URLs (at most one page of results), not every
+ // successful queue receipt. This avoids SQLite choosing the status index,
+ // which turns even a one-clinic preview into a scan of all read pages.
+ const readings=await all(db,`SELECT q.id AS page_id,q.url,q.country,q.status,q.read_at,
+  c.read_at AS content_read_at,c.status AS content_status,c.text,e.analysis,e.read_at AS evidence_read_at
+  FROM json_each(?) keys CROSS JOIN public_page_queue q ON q.url=keys.value
+  CROSS JOIN public_page_content c ON c.page_id=q.id
+  LEFT JOIN public_page_evidence e ON e.page_id=q.id AND e.profile_id=?
+  WHERE +q.status IN ('read','read_partial') AND (q.profile_scope='both' OR ?='amir')`,urls,profile,profile);
  if(!readings.length)return items.map(withDiscovery);
  const readIds=JSON.stringify(readings.map(row=>row.page_id));
  let enrichments=[];try{enrichments=await all(db,"SELECT x.page_id,x.read_at,x.country,x.data,q.url AS page_url,q.country AS queue_country,q.profile_scope,q.status AS queue_status,q.read_at AS queue_read_at,q.data AS page_data,c.read_at AS content_read_at,c.status AS content_status,c.text AS read_text FROM public_page_enrichment x JOIN public_page_queue q ON q.id=x.page_id JOIN public_page_content c ON c.page_id=x.page_id WHERE (x.page_id IN (SELECT value FROM json_each(?)) OR CASE WHEN json_valid(x.data) THEN json_extract(x.data,'$.parentPageId') END IN (SELECT value FROM json_each(?))) AND (q.profile_scope='both' OR ?='amir') LIMIT 500",readIds,readIds,profile);}catch{/* Optional extraction migration/failure never fabricates contact evidence or hides a valid listing. */}

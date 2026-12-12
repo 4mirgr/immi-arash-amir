@@ -1,3 +1,4 @@
+import {hasOptionalTable} from './optional-table.mjs';
 // A private message supplies a lead, never public employer proof. These helpers
 // accept only bounded, actually-read public evidence; no provider credentials,
 // search-result snippets or private correspondence enter the clinic snapshot.
@@ -89,7 +90,7 @@ export function mailEmployerIdentityEvidence(page,name,now=Date.now()){
 /** Imported/unread own-bank entries can seed reading, never prove a clinic. */
 export async function resolveOwnedMailClinicSource(db,context,candidate){
  const name=inferMailLeadEmployerName(candidate),target=normalizeMailClinicName(name);if(!isSpecificMailClinicName(target))return null;
- const exists=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='clinic_bank_leads'").bind().first();if(!exists)return null;
+ const exists=await hasOptionalTable(db,'clinic_bank_leads');if(!exists)return null;
  // Resolve ambiguity over the whole exact-name pool before limiting retained
  // snapshots. Materializing once avoids repeating a full-bank scan per row.
  const rows=(await db.prepare(`WITH matches AS MATERIALIZED (
@@ -203,7 +204,7 @@ export async function upsertOwnedMailClinicEvidence(db,context,candidate,{now=Da
  // Canonical bank URLs are query-free. Preserve an exact owned bank URL when
  // the resolver matched it; otherwise one stable root per employer hostname.
  let url=clinicBankURL(candidate.research.matchedOwnBankURL);if(!url||host(url)!==host(official))url=root.href;
- const exists=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='clinic_bank_leads'").bind().first();if(!exists)return {updated:false,reason:'clinic_bank_storage_required'};
+ const exists=await hasOptionalTable(db,'clinic_bank_leads');if(!exists)return {updated:false,reason:'clinic_bank_storage_required'};
  const id='bank_'+[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(context.rootUserId+'\n'+url)))].map(byte=>byte.toString(16).padStart(2,'0')).join('').slice(0,32),observed=stamp(candidate.research.verification.checkedAt),at=new Date(observed).toISOString(),changedAt=new Date(now).toISOString();
  const research=candidate.research,snapshot={sourceRestrictions:mergeClinicSourceRestrictions(candidate.sourceRestrictions,research.sourceRestrictions,research.sourceAssessment?.restrictions),sourceStatus:'read',sourceURL:official,title:candidate.clinicName,contacts:research.publicContactEvidence||research.contactEvidence,contactsReadAt:at,clinicalText:research.facts.filter(fact=>fact.category==='services').map(fact=>fact.text).slice(0,12).join('\n'),clinicalSourceURL:candidate.clinicalSourceUrl||official,clinicalReadAt:at,clinicalScope:'bounded_public_service_statements_not_full_page',research:{version:research.version,observedAt:research.observedAt,sourcePages:research.sourcePages,facts:research.facts,people:research.people||[],organizations:research.organizations||[],gaps:research.gaps||[],scope:research.scope,publicEmployerVerified:true,verification:research.verification,socialSources:research.socialSources||[]},linkedReadings:research.sourcePages.filter(page=>page.sourceURL!==official),limitations:['A public clinic record is not a live vacancy, supervision approval or permission to send.'],lastAttempt:{readAt:at,status:'read',sourceURL:official}};
  const result=await db.prepare(`INSERT INTO clinic_bank_leads(id,owner_id,profile_id,url,name,provenance_json,status,attempts,available_at,lease_until,read_at,last_success_at,result_json,new_email_count,created_at,updated_at)

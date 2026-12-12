@@ -89,3 +89,25 @@ test('a failed reconciliation batch cannot leave a partial registration or claim
  f.db.exec("CREATE TRIGGER reject_refresh BEFORE UPDATE ON public_page_queue BEGIN SELECT RAISE(ABORT,'Synthetic reconciliation failure'); END;");
  const r=await reconcileContactCoverage(f.env,now);assert.equal(r.status,'coverage_write_failed');assert.equal(r.registered,0);assert.equal(r.refreshMarked,0);assert.equal(f.db.prepare('SELECT count(*) n FROM public_page_queue').get().n,1);assert.equal(JSON.parse(f.db.prepare('SELECT data FROM public_page_queue').get().data).refreshRequested,undefined);
 });
+
+test('one edition scan accounts for both missing and conflicting legacy URLs',async()=>{
+ const f=fixture(),shared='https://clinic.example/shared';
+ opportunity(f.db,1,{url:shared});opportunity(f.db,2,{url:shared,country:'IT'});page(f.db,1,{url:shared,version:3});
+ opportunity(f.db,3,{url:'https://clinic.example/other'});opportunity(f.db,4,{url:'https://clinic.example/other',country:'IT'});
+ opportunity(f.db,5);
+ const original=f.env.OPPORTUNITY_DB.prepare;
+ let scans=0;
+ f.env.OPPORTUNITY_DB.prepare=sql=>{
+  if(sql.startsWith('WITH missing AS')){
+   const plan=f.db.prepare('EXPLAIN QUERY PLAN '+sql).all(now);
+   scans=plan.filter(row=>/^SCAN e(?: |$)/.test(row.detail)).length;
+   assert(plan.some(row=>row.detail.startsWith('SCAN x')));
+  }
+  return original(sql);
+ };
+ const r=await reconcileContactCoverage(f.env,now);
+ assert.equal(r.scopeConflicts,2);
+ assert.equal(r.missingBefore,1);
+ assert.equal(r.registered,1);
+ assert.equal(scans,1);
+});

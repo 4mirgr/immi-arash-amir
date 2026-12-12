@@ -1,5 +1,6 @@
 import React,{useEffect,useId,useRef,useState} from 'react';
 import {CalendarClock,FilePenLine,Check,X} from 'lucide-react';
+import {AUSTRALIA_ZONES,civilParts,dateKey,dayAnchor,zonedLocalISO} from './calendar-time.mjs';
 import {DualCalendar} from './dual-calendar';
 import {api,storageDailyReadLimitNotice} from './api';
 import {useInterfaceLanguage} from './interface-locale.mjs';
@@ -77,6 +78,36 @@ export function SaveMailDraft({person,drafts=[],disabled=false,onSaved,label}){
   {shown&&!shown.error&&<small role="status">{t('در منوی پیش‌نویس‌ها ذخیره شد.','Saved in Drafts & scheduled.')}</small>}
  </span>;
 }
+// Resolve local 09:00 on today's or tomorrow's weekday, including half-hour
+// zones and DST. Never roll the preset outside the server's 23½-hour window.
+function nextWeekdayMorning(zone,now){
+ const anchor=dayAnchor(now,zone);
+ for(const stamp of [anchor,anchor+86400000]){
+  const day=new Date(stamp).getUTCDay();if(day===0||day===6)continue;
+  const iso=zonedLocalISO(dateKey(civilParts(stamp))+'T09:00',zone);
+  const ahead=Date.parse(iso)-now;
+  if(ahead>60000&&ahead<=23.5*3600000)return iso;
+ }
+ return null;
+}
+function QuickTimes({zone,when,invalid,choose,en}){
+ const t=(fa,english)=>en?english:fa;
+ const morning=nextWeekdayMorning(zone,Date.now());
+ const city=en?zone.split('/').pop():AUSTRALIA_ZONES.find(([value])=>value===zone)?.[1];
+ function format(timeZone,locale){
+  return new Intl.DateTimeFormat(locale,{timeZone,weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(when));
+ }
+ return <>
+  <div className="mail-time-quick">
+   {[30,60,180].map(m=><button type="button" className="secondary" key={m} onClick={()=>choose(new Date(Math.ceil(Date.now()/60000)*60000+m*60000).toISOString())}>{m===30?t('نیم ساعت دیگر','In 30 min'):m===60?t('یک ساعت دیگر','In 1 hour'):t('سه ساعت دیگر','In 3 hours')}</button>)}
+   {morning&&<button type="button" className="secondary mail-time-morning" aria-pressed={when===morning} onClick={()=>choose(morning)}><CalendarClock size={16}/>{t('۹ صبح به وقت ','9 am in ')}{city}</button>}
+  </div>
+  {when&&!invalid&&<div className="mail-time-local" aria-live="polite">
+   <div>{city}<bdi dir="ltr">{format(zone,'en-AU')}</bdi></div>
+   <div>{t('تهران','Tehran')}<bdi>{format('Asia/Tehran',en?'en-AU':'fa-IR-u-ca-persian')}</bdi></div>
+  </div>}
+ </>;
+}
 const nextHour=()=>new Date(Math.ceil((Date.now()+3600000)/60000)*60000).toISOString();
 export function ScheduleMailAction({onSchedule,disabled=false,label,initialTime,summary,onOpenChange}){
  const en=useInterfaceLanguage()==='en',t=(fa,english)=>en?english:fa;
@@ -98,13 +129,16 @@ export function ScheduleMailAction({onSchedule,disabled=false,label,initialTime,
  }
  return <>
   <button type="button" className="secondary mail-schedule-button" aria-haspopup="dialog" disabled={disabled||busy} onClick={start}><CalendarClock size={17}/>{label||t('زمان‌بندی ارسال','Schedule send')}</button>
-  <dialog className="mail-time-dialog" ref={ref} aria-labelledby={title} onCancel={e=>{if(lock.current)e.preventDefault();}} onClose={()=>{setOpen(false);onOpenChange?.(false);}}>
+  <dialog className="mail-time-dialog" ref={ref} aria-labelledby={title} onCancel={e=>{if(lock.current)e.preventDefault();}} onClose={event=>{event.stopPropagation();setOpen(false);onOpenChange?.(false);}}>
    {open&&<><div className="mail-time-heading"><h3 id={title}>{label||t('زمان‌بندی ارسال','Schedule send')}</h3><button type="button" className="secondary" aria-label={t('بستن','Close')} disabled={busy} onClick={()=>ref.current?.close()}><X size={18}/></button></div>
    {summary&&<div className="mail-time-summary">{summary}</div>}
    <p className="section-help">{t('تا ۲۳ ساعت و نیم آینده می‌توانید زمان تعیین کنید. سایت در زمان مقرر با Gmail شما ارسال می‌کند، حتی وقتی پنل بسته است.','Choose a time within 23½ hours. The site uses your Gmail account even when the panel is closed.')}</p>
    <fieldset disabled={busy} className="mail-time-fields">
-    <div className="mail-time-quick">{[30,60,180].map(m=><button type="button" className="secondary" key={m} onClick={()=>{setError('');setWhen(new Date(Math.ceil(Date.now()/60000)*60000+m*60000).toISOString());}}>{m===30?t('نیم ساعت دیگر','In 30 min'):m===60?t('یک ساعت دیگر','In 1 hour'):t('سه ساعت دیگر','In 3 hours')}</button>)}</div>
-    <DualCalendar value={when} onChange={iso=>{setWhen(iso);setError('');}} timezone={zone} onTimezoneChange={setZone} onValidityChange={setInvalid}/>
+    <QuickTimes zone={zone} when={when} en={en} invalid={invalid} choose={iso=>{setError('');setInvalid(false);setWhen(iso);}}/>
+    <details className="mail-time-custom">
+     <summary>{t('انتخاب روز، ساعت یا شهر دیگر','Choose a different date, time or city')}</summary>
+     <DualCalendar value={when} onChange={iso=>{setWhen(iso);setError('');}} timezone={zone} onTimezoneChange={setZone} onValidityChange={setInvalid}/>
+    </details>
    </fieldset>
    {error&&<div className="notice" role="alert">{error}</div>}
    {!valid()&&!error&&<p role="status">{t('زمانی در ۲۳ ساعت و نیم آینده انتخاب کنید.','Select a future time within 23½ hours.')}</p>}

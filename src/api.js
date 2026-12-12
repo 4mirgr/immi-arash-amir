@@ -1,8 +1,10 @@
 let bearer = "";
+let pausedUntil = 0;
 let sessionGuard = null;
 let sessionInvalidator = null;
 export function setSessionGuard(guard, invalidator) { sessionGuard = typeof guard === "function" ? guard : null; sessionInvalidator = typeof invalidator === "function" ? invalidator : null; }
 export function setAccessToken(value) {
+  if (!value || value !== bearer) pausedUntil = 0;
   bearer = value || "";
 }
 const MAX_RETRY_SECONDS=2*86400;
@@ -21,6 +23,15 @@ export function apiRetryAt(error,now=Date.now()){
   if(Number.isFinite(at)&&at>=now&&at-now<=MAX_RETRY_SECONDS*1000)return at;
   const seconds=retrySeconds(error?.retryAfterSeconds);return seconds===null?0:now+seconds*1000;
 }
+// One finite deadline per signed-in session. Only reads that depend on D1
+// are suppressed. Profile, CV, clinic directory and panel drafts use Supabase.
+// No request body or account details are stored. Never schedule a replay here.
+const storageReads=/^(?:google|linkedin|telegram|clinic-bank|research|discovery|gp-writing|gp-applications|gp-workflow|operations|ai|mail-automation|opportunity-mail|backup|owner-backup|network|pesci|roadmap|team-board|research-funding|opportunities|sources)(?:[/?]|$)/;
+export function rememberStoragePause(pause){
+ if(!bearer||pause?.error!=='storage_daily_read_limit')return;
+ const until=apiRetryAt(pause);
+ if(until>Date.now())pausedUntil=Math.max(pausedUntil,until);
+}
 export function storageDailyReadLimitNotice(error,english=false){
   if((error?.code||error?.message)!=='storage_daily_read_limit')return null;
   const at=apiRetryAt(error);let time='';
@@ -32,6 +43,11 @@ export async function apiResponse(path, options = {}) {
   const explicitAuthorization = new Headers(options.headers || {}).has('Authorization');
   if (sessionGuard && path !== 'public-config' && !explicitAuthorization) await sessionGuard();
   const requestBearer=bearer;
+  if (!explicitAuthorization && requestBearer && pausedUntil>Date.now() &&
+      (options.method||'GET').toUpperCase()==='GET' && storageReads.test(path)) {
+    const code='storage_daily_read_limit';
+    throw Object.assign(new Error(code),{status:503,code,retryAt:new Date(pausedUntil).toISOString(),retryAfterSeconds:Math.ceil((pausedUntil-Date.now())/1000)});
+  }
   const response = await fetch("/api/" + path, {
     ...options,
     headers: {
@@ -55,6 +71,8 @@ export async function apiResponse(path, options = {}) {
       if(response.status===409&&['mail_opportunity_already_sent','mail_opportunity_pending_dispatch','mail_opportunity_delivery_unknown'].includes(code)&&['sent','queued','sending','delivery_unknown'].includes(prior?.status)&&typeof prior.recordedAt==='string'&&prior.recordedAt.length<=32&&/^\d{4}-\d{2}-\d{2}T/.test(prior.recordedAt)&&Number.isFinite(Date.parse(prior.recordedAt)))priorContact={status:prior.status,recordedAt:prior.recordedAt};
       actionNotStarted=response.status===503&&code==='storage_daily_read_limit'&&payload?.actionNotStarted===true;
       retry=responseRetryMetadata(payload,response.headers);
+      if(response.status===503&&!explicitAuthorization&&requestBearer===bearer&&code==='storage_daily_read_limit')
+        rememberStoragePause({error:code,...retry});
       const siteAuthRejection=(response.status===401&&['Sign in required','Session is invalid or expired'].includes(payload.error))||(response.status===403&&['An invited account is required','Account has not been provisioned for this workspace'].includes(payload.error));
       if(siteAuthRejection&&!explicitAuthorization&&bearer===requestBearer)sessionInvalidator?.();
       if (response.status === 403)

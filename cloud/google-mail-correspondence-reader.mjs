@@ -9,6 +9,13 @@ const validHistory=value=>typeof value==='string'&&/^\d{1,100}$/.test(value);
 const first=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
 const rows=async(db,sql,...args)=>(await db.prepare(sql).bind(...args).all()).results||[];
+// SQLite orders null values first. Read the head of the existing due index,
+// then check the cutoff in memory. An empty due queue costs at most one row.
+// Within a timestamp the index keeps insertion order. No full mailbox sort.
+export async function nextCorrespondenceThread(db,owner,subject,now){
+ const head=await first(db,'SELECT thread_id,last_checked_at FROM google_mail_correspondence_threads WHERE owner_id=? AND google_sub=? ORDER BY last_checked_at ASC LIMIT 1',owner,subject);
+ return head&&(head.last_checked_at==null||head.last_checked_at<=now-REVISIT_MS)?head:null;
+}
 export class CorrespondenceReaderError extends Error{constructor(status,code){super(code);this.status=status;this.code=code;}}
 const fail=(status,code)=>{throw new CorrespondenceReaderError(status,code);};
 const safeCode=error=>/^[a-z_]{3,80}$/.test(error?.code||'')?error.code:'correspondence_sync_failed';
@@ -134,7 +141,10 @@ export async function syncClinicCorrespondence(env,context,fetcher=fetch,options
   lane=state.next_lane===1?'history':state.next_lane===2?'thread':'archive';
   if(lane==='archive'&&state.archive_complete){if(state.history_gap_since&&!state.gap_rescan_active){state.archive_complete=0;state.archive_page_token=null;state.archive_pending_ids='[]';state.archive_started_at=now;state.gap_rescan_active=1;}else lane='history';}
   let thread=null;
-  if(lane==='thread'){thread=state.pending_thread_id?{thread_id:state.pending_thread_id}:await first(db,'SELECT thread_id FROM google_mail_correspondence_threads WHERE owner_id=? AND google_sub=? AND (last_checked_at IS NULL OR last_checked_at<=?) ORDER BY coalesce(last_checked_at,0),discovered_at,thread_id LIMIT 1',owner,subject,now-REVISIT_MS);if(!thread)lane=state.archive_complete&&!state.history_gap_since?'history':'archive';}
+  if(lane==='thread'){
+   thread=state.pending_thread_id?{thread_id:state.pending_thread_id}:await nextCorrespondenceThread(db,owner,subject,now);
+   if(!thread)lane=state.archive_complete&&!state.history_gap_since?'history':'archive';
+  }
   if(lane==='archive'&&state.archive_complete&&state.history_gap_since&&!state.gap_rescan_active){state.archive_complete=0;state.archive_page_token=null;state.archive_pending_ids='[]';state.archive_started_at=now;state.gap_rescan_active=1;}
   laneStarted=true;
   if(lane==='archive'){

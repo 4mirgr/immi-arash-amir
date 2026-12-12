@@ -1,3 +1,4 @@
+import {storageFailureResponse} from './storage-read-budget.mjs';
 // One explicit review freezes one private source-derived application. Reading,
 // drafting and Telegram alerts never call this adapter's transport branch.
 import {prepareOwnedMailOpportunity} from './mail-opportunities.mjs';
@@ -79,5 +80,5 @@ export async function handleMailOpportunitySendRequest(request,env,context,fetch
   }
   const result=delivered.items?.find(item=>item.id===queue.id),status=result?.status||'delivery_unknown';
   return json({...delivered,id:match[1],outreachMode:proposal.outreachMode,recipient,status,reason:result?.reason||null,sent:status==='sent',automaticRetry:false});
- }catch(error){return json({error:/^[a-z_]{3,80}$/.test(error?.code||error?.message||'')?(error.code||error.message):'mail_opportunity_send_unavailable',...(['cv','cover_letter'].includes(error?.document)?{document:error.document}:{}),automaticRetry:false},Number.isInteger(error?.status)?error.status:503);}
+ }catch(error){return storageFailureResponse(error,env)||json({error:/^[a-z_]{3,80}$/.test(error?.code||error?.message||'')?(error.code||error.message):'mail_opportunity_send_unavailable',...(['cv','cover_letter'].includes(error?.document)?{document:error.document}:{}),automaticRetry:false},Number.isInteger(error?.status)?error.status:503);}
 }

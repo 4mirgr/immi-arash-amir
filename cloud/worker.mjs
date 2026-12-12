@@ -115,7 +115,7 @@ export function createHandler(fetcher = fetch) {
       const requestedProfile = url.searchParams.get('profile');
       if (requestedProfile && requestedProfile !== profileId) throw new ApiError(403, 'Profile access denied');
       const storagePause=storageReadPause(env);
-      if(storagePause&&storageBackedPath(url.pathname))return storagePauseResponse(storagePause,{actionNotStarted:true});
+      if(storagePause&&storageBackedPath(url.pathname)&&!(request.method==='GET'&&url.pathname==='/api/bootstrap'))return storagePauseResponse(storagePause,{actionNotStarted:true});
       if(url.pathname==='/api/research-funding'||url.pathname.startsWith('/api/research-funding/'))return handleResearchFundingRequest(request,env,{userId:user.id,profileId,rest});
       if(url.pathname==='/api/team-board'||url.pathname.startsWith('/api/team-board/'))return handleTeamBoardRequest(request,env,{userId:user.id,profileId});
       if(url.pathname==='/api/clinic-bank/enquiry')return await handleClinicEnquiryRequest(request,env,{userId:user.id,profileId,rest});
@@ -199,7 +199,32 @@ export function createHandler(fetcher = fetch) {
       integrations.crawler={connected:Boolean(env.OPPORTUNITY_DB),status:'bounded_registered_sources_only'};
       if (request.method === 'GET') {
         switch (url.pathname) {
-          case '/api/bootstrap': { if(env.TELEGRAM_BOT_TOKEN&&env.TELEGRAM_WEBHOOK_SECRET&&env.GOOGLE_DB){try{const tr=await handleTelegramRequest(new Request(url.origin+'/api/telegram/status?profile='+profileId),env,{userId:user.id,profileId},fetcher);if(tr?.ok){const t=await tr.json();integrations.telegram={connected:Boolean(t.configured&&t.connected),enabled:Boolean(t.enabled),status:t.connected?'linked':'setup_required'};}}catch{}} const [c,p,s,revision,g] = await Promise.all([clinics(),profiles(),settings(),rest('rpc/immi_dataset_revision'),googleStatus(env,user.id)]); for(const [key,capability] of [['gmail','gmailRead'],['drive','drive'],['calendar','calendar']])integrations[key]={connected:g.connected&&Boolean(g.capabilities?.[capability]),status:g.status,email:g.email}; return json({clinics:c,profiles:p,stations:[station],settings:s,integrations,mode:'cloud',currentProfileId:profileId,profileId,revision}); }
+          case '/api/bootstrap': {
+            // Profile, settings, CV and draft storage are independent of D1.
+            // Avoid mistaking a daily pause for invalid OAuth grants.
+            let pause=storagePause;
+            if(!pause){
+              try{
+                const g=await googleStatus(env,user.id,profileId);
+                for(const [key,capability] of [['gmail','gmailRead'],['drive','drive'],['calendar','calendar']])
+                  integrations[key]={connected:g.connected&&Boolean(g.capabilities?.[capability]),status:g.status,email:g.email};
+              }catch(error){
+                if(!storageDailyReadFailure(error))throw error;
+                pause=storageReadPause(env,{failure:true});
+              }
+            }
+            if(pause){
+              for(const key of ['gmail','drive','calendar','telegram','crawler','ai'])
+                integrations[key]={connected:null,status:pause.error};
+            }else if(env.TELEGRAM_BOT_TOKEN&&env.TELEGRAM_WEBHOOK_SECRET&&env.GOOGLE_DB){
+              try{
+                const tr=await handleTelegramRequest(new Request(url.origin+'/api/telegram/status?profile='+profileId),env,{userId:user.id,profileId},fetcher);
+                if(tr?.ok){const t=await tr.json();integrations.telegram={connected:Boolean(t.configured&&t.connected),enabled:Boolean(t.enabled),status:t.connected?'linked':'setup_required'};}
+              }catch{}
+            }
+            const [c,p,s,revision]=await Promise.all([clinics(),profiles(),settings(),rest('rpc/immi_dataset_revision')]);
+            return json({clinics:c,profiles:p,stations:[station],settings:s,integrations,mode:'cloud',currentProfileId:profileId,profileId,revision,...(pause?{storagePause:pause}:{})});
+          }
           case '/api/updates': return json({revision:await rest('rpc/immi_dataset_revision')});
           case '/api/cv/versions': return json(await versions('immi_cv_versions','immi_cv_defaults','version_id'));
           case '/api/presets': return json(await versions('immi_presets','immi_preset_defaults','preset_id'));

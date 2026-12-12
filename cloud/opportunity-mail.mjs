@@ -1,3 +1,4 @@
+import {storageFailureResponse} from './storage-read-budget.mjs';
 // Explicit source-bound applications. Reuse the existing owner-isolated Gmail queue;
 // this router never dispatches transport or publishes a private contact.
 import {getGpApplicationPackage} from './gp-application-package.mjs';
@@ -139,5 +140,5 @@ export async function handleOpportunityMailRequest(request,env,context,fetcher=f
    }
    throw error;
   }
- }catch(error){return json({error:Number.isInteger(error.status)?error.message:'opportunity_mail_unavailable',...(['cv','cover_letter'].includes(error?.document)?{document:error.document}:{})},Number.isInteger(error.status)?error.status:503);}
+ }catch(error){return storageFailureResponse(error,env)||json({error:Number.isInteger(error.status)?error.message:'opportunity_mail_unavailable',...(['cv','cover_letter'].includes(error?.document)?{document:error.document}:{})},Number.isInteger(error.status)?error.status:503);}
 }

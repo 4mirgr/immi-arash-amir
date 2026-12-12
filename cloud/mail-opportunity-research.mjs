@@ -3,6 +3,7 @@
 import {readQueuedPage,PUBLIC_PAGE_REQUEST_LIMIT} from './public-page-worker.mjs';
 import {buildClinicResearchContext,selectClinicResearchLinks,extractClinicResearchStatements,clinicResearchPageKind} from './clinic-research-context.mjs';
 import {prepareMailOpportunityDraft,MAIL_OPPORTUNITY_NEW_SOURCE_SQL} from './mail-opportunities.mjs';
+import {hasOptionalTable} from './optional-table.mjs';
 import {checkAutomationMembership} from './automation-membership.mjs';
 import {assessOpportunityFit} from './opportunity-fit.mjs';
 import {assessMailOutreachEvidence,assessGeneralMailOutreachEvidence,MAIL_LEAD_DISCOVERY_VERSION,MAIL_PUBLIC_EVIDENCE_MAX_AGE,mailLeadPublicURL,mailEmployerPublicURL,mailPublicEmployerHints,isMailEmploymentBoard,mailPageNamesEmployer,mailEmployerIdentityEvidence,normalizeMailClinicName,resolveOwnedMailClinicSource,selectMailEmployerLinks,discoverMailClinicSocialLinks,upsertOwnedMailClinicEvidence} from './mail-lead-discovery.mjs';
@@ -134,21 +135,50 @@ function publicEvidence(pages,rootURL,name,now,unverifiedURLs){
 export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Date.now(),writingContextProvider,membership=checkAutomationMembership,pageReader=readQueuedPage,sleep}={}){
  if(env.MAIL_OPPORTUNITY_RESEARCH_ENABLED!=='true'||!env.GOOGLE_DB)return {attempted:0,status:'disabled'};
  if(!Number.isSafeInteger(now)||now<0)return {attempted:0,status:'invalid_scheduled_time'};
- const db=env.GOOGLE_DB,exists=await first(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='private_mail_opportunity_research'");
+ const db=env.GOOGLE_DB,exists=await hasOptionalTable(db,'private_mail_opportunity_research');
  if(!exists)return {attempted:0,status:'research_storage_required'};
- // Every fourth two-minute slot gives the oldest due discovery work its own
- // turn. The other slots restore expired usable evidence sooner.
- const prioritizeUsable=Math.floor(now/120000)%4!==0;
+ // The dedicated turn is every sixth minute (phase 0). Advance separate
+ // rotations on its fair and priority turns so a busy alert lane cannot
+ // strand old mail, even when the number of windows is a multiple of four.
+ // Phase 1 is extra coverage, walking back from the other end.
+ const slot=Math.floor(now/120000),cycle=Math.floor(slot/3),dedicated=slot%3===0;
+ const prioritizeUsable=slot%4!==0;
+ const turn=dedicated?(prioritizeUsable?cycle-1-Math.floor(cycle/4):cycle/4):cycle;
+ const width=48;
+ // Check recent arrivals and the earliest due retries alongside one bounded
+ // slice of the append-only table. rowid is only a local scan boundary, not
+ // a saved identity or permission. All candidates still have to match the
+ // connected account and the current source, version and lease conditions.
+ // NOT INDEXED applies only to the final integer-key lookup. Without this,
+ // SQLite may rescan the entire owner's index for each correlated subquery.
  const receipt="CASE WHEN json_valid(r.receipt_json) THEN r.receipt_json ELSE '{}' END";
- const selected=await first(db,`SELECT o.id,o.owner_id,o.root_owner_id,o.google_sub,o.profile_id,o.updated_at
-  FROM google_accounts g CROSS JOIN private_mail_opportunities o INDEXED BY private_mail_opportunities_owner ON g.owner_id=o.owner_id AND g.google_sub=o.google_sub AND g.profile_id=o.profile_id AND g.status='connected'
+ const selected=await first(db,`WITH extent AS MATERIALIZED (
+   SELECT coalesce((max(rowid)-1)/${width}+1,1) AS windows FROM private_mail_opportunities
+  ), slice AS MATERIALIZED (
+   SELECT ${width}*(${dedicated?'':'windows-1-'}(? % windows)) AS base FROM extent
+  )
+  SELECT o.id,o.owner_id,o.root_owner_id,o.google_sub,o.profile_id,o.updated_at
+  FROM google_accounts g CROSS JOIN private_mail_opportunities o NOT INDEXED ON o.rowid IN (
+   SELECT rowid FROM (
+    SELECT o.rowid AS rowid FROM private_mail_opportunities o INDEXED BY private_mail_opportunities_owner
+    WHERE o.owner_id=g.owner_id AND o.google_sub=g.google_sub AND o.profile_id=g.profile_id
+    ORDER BY o.received_at DESC LIMIT 8
+   )
+   UNION ALL
+   SELECT m.rowid FROM slice s CROSS JOIN private_mail_opportunities m ON m.rowid BETWEEN s.base+1 AND s.base+${width}
+   UNION ALL
+   SELECT rowid FROM private_mail_opportunities WHERE id IN (
+    SELECT opportunity_id FROM private_mail_opportunity_research
+    WHERE next_attempt_at>0 AND next_attempt_at<=? ORDER BY next_attempt_at LIMIT 8
+   )
+  ) AND g.owner_id=o.owner_id AND g.google_sub=o.google_sub AND g.profile_id=o.profile_id AND g.status='connected'
   LEFT JOIN private_mail_opportunity_research r ON r.opportunity_id=o.id AND r.owner_id=o.owner_id AND r.google_sub=o.google_sub
-  WHERE o.profile_id='arash' AND o.status IN ('suggested','reviewed') AND ${MAIL_OPPORTUNITY_NEW_SOURCE_SQL} AND coalesce(r.lease_until,0)<=?
+  WHERE g.profile_id='arash' AND o.profile_id='arash' AND o.status IN ('suggested','reviewed') AND ${MAIL_OPPORTUNITY_NEW_SOURCE_SQL} AND coalesce(r.lease_until,0)<=?
   AND (r.opportunity_id IS NULL OR r.next_attempt_at<=? OR r.source_updated_at<o.updated_at OR coalesce(json_extract(${receipt},'$.discoveryVersion'),0)<?)
   ORDER BY ${prioritizeUsable?`CASE
    WHEN coalesce(json_extract(${receipt},'$.draftReady'),0)=1 OR json_extract(CASE WHEN json_valid(o.draft_json) THEN o.draft_json ELSE '{}' END,'$.readyForReview')=1 THEN 0
    WHEN r.status='read' AND coalesce(json_extract(${receipt},'$.contacts'),0)>0 THEN 1 ELSE 2 END,`:''}
-  coalesce(r.next_attempt_at,0),${prioritizeUsable?'':'o.created_at,'}o.received_at DESC,o.id LIMIT 1`,now,now,MAIL_LEAD_DISCOVERY_VERSION);
+  coalesce(r.next_attempt_at,0),${prioritizeUsable?'':'o.created_at,'}o.received_at DESC,o.id LIMIT 1`,turn,now,now,now,MAIL_LEAD_DISCOVERY_VERSION);
  if(!selected)return {attempted:0,status:'idle'};
  const context=safeContext(selected);if(!context)return {attempted:0,status:'owner_invalid'};
  if((await membership(env,context.rootUserId,'arash',fetcher))?.active!==true)return {attempted:0,status:'membership_unavailable'};

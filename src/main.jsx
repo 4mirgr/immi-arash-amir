@@ -42,7 +42,7 @@ import {
   X,
 } from "lucide-react";
 import "./workspace-style.css";
-import { api,storageDailyReadLimitNotice } from "./api";
+import { api,storageDailyReadLimitNotice,rememberStoragePause,apiRetryAt } from "./api";
 import { CVVersions, Presets } from "./workspace-tools";
 import { useGoogleConnection, GoogleConnection, GoogleInbox } from "./google-tools";
 import {ClinicCorrespondence} from "./clinic-correspondence";
@@ -198,6 +198,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
     const counts=previous.scope===mailNotificationScope?previous.counts:{};
     return counts[mailbox]===count?previous:{scope:mailNotificationScope,counts:{...counts,[mailbox]:count}};
   }),[mailNotificationScope]);
+  const budgetProblem=loadProblem?.person===person&&loadProblem.error?.code==='storage_daily_read_limit'?loadProblem.error:null;
   const toastScope=JSON.stringify([workspaceOwnerId||"",person]);
   const notify=useCallback(value=>{
     if(!value)return;
@@ -227,7 +228,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
       try{const results=await Promise.allSettled(mailboxes.map(mailbox=>api(`google/mail-opportunities?profile=${person}&mailbox=${mailbox}&sort=newest&limit=1`)));if(!active)return;if(results.some(result=>result.status!=='fulfilled')){after=Math.max(0,...results.filter(result=>result.status==='rejected').map(result=>Date.parse(result.reason?.retryAt||'')||0));return;}setMailNotificationState({scope:mailNotificationScope,counts:Object.fromEntries(results.map((result,index)=>[mailboxes[index],Number(result.value.unreadCount)||0]))});}
       finally{inFlight=false;}
     };load();const timer=setInterval(load,300000);return()=>{active=false;clearInterval(timer);};
-  },[cloud,person,tab,mailNotificationScope,secondaryGoogleConnection.state.connected]);
+  },[cloud,person,tab==="mail",mailNotificationScope,secondaryGoogleConnection.state.connected]);
   const isCurrent = () =>
     alive.current &&
     currentPerson.current.person === person &&
@@ -249,6 +250,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
     try {
       const d = await api("bootstrap?profile=" + person);
       if (!isCurrent()) return;
+      rememberStoragePause(d.storagePause);
       revision.current = { profile: person, value: d.revision ?? null };
       setData({ clinics: [], profiles: [], stations: [], ...d });
       setOnline(true);
@@ -312,7 +314,10 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
       })
       .catch(() => {});
     const interval = setInterval(()=>{if(document.visibilityState==="visible")heartbeat();}, 10000);
-    const resume=()=>{if(document.visibilityState==="visible"){pollRetry.current={person,failures:0,after:0};heartbeat();}};
+    const resume=()=>{if(document.visibilityState==="visible"){
+      if(pollRetry.current.reason==='storage_daily_read_limit'&&Date.now()<pollRetry.current.after)return;
+      pollRetry.current={person,failures:0,after:0};heartbeat();
+    }};
     window.addEventListener("online",resume);document.addEventListener("visibilitychange",resume);
     return () => {
       active = false;
@@ -564,7 +569,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
               تازه‌سازی داده‌ها
             </button>
           </div>
-          {!online && (
+          {!online && !(tab==="opportunities"&&budgetProblem) && (
             <div className="notice">
               {loadProblem?.person===person&&storageDailyReadLimitNotice(loadProblem.error,interfaceLanguage==='en')|| (cloud
                 ? last ? "دریافت تازه موقتاً انجام نشد؛ اطلاعات آخرین دریافت و مرحلهٔ کار شما حفظ شده‌اند. اتصال خودکار دوباره بررسی می‌شود." : "هنوز داده‌ای از سرور دریافت نشده است؛ ارتباط خودکار دوباره بررسی می‌شود."
@@ -573,7 +578,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
           )}
           {tab === "overview" && arash && <ArashHome onNavigate={setTab} online={online} googleMailboxes={[["primary",googleConnection.state],["secondary",secondaryGoogleConnection.state]]} leadCount={clinics.length} draftCount={drafts.length} hasCV={!!profile?.cvText}/>}
           {tab === "overview" && !arash && <AmirHome onNavigate={setTab}/>}
-          {tab === "opportunities" && <JobOpportunitiesPanel key={person} workspaceOwnerId={workspaceOwnerId} person={person} notify={notify} onOpenSettings={()=>setTab("settings")} onLinkedInLeads={arash&&cloud?openLinkedInMailLeads:undefined}/>}
+          {tab === "opportunities" && <JobOpportunitiesPanel key={person} onOpenDrafts={cloud?()=>setTab("outbox"):undefined} pauseUntil={apiRetryAt(budgetProblem||data.storagePause)} workspaceOwnerId={workspaceOwnerId} person={person} notify={notify} onOpenSettings={()=>setTab("settings")} onLinkedInLeads={arash&&cloud?openLinkedInMailLeads:undefined}/>}
           {tab === "opportunities" && (
             <WorkspaceFold title="بانک مراکز و انتخاب مخاطب" hint="سرنخ‌های تماس واردشده؛ مستقل از آگهی‌های شغلی" tone="amber"><section className="panel opportunities">
               <div className="section-head">

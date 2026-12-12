@@ -1,3 +1,4 @@
+import {storageFailureResponse} from './storage-read-budget.mjs';
 // Private discovery from the owner's Gmail. An email alert is evidence of a
 // message, never a verified vacancy, visa entitlement or acceptance probability.
 import {getGoogleAccess} from './google-oauth.mjs';
@@ -497,5 +498,5 @@ export async function handleMailOpportunitiesRequest(request,env,context){
   if(request.method==='POST'&&action==='read'){const input=await payload(request);if(Object.keys(input).length)fail('invalid_payload');const changed=await first(env.GOOGLE_DB,"UPDATE private_mail_opportunities SET read_at=?,status=CASE WHEN status='suggested' THEN 'reviewed' ELSE status END WHERE id=? AND owner_id=? AND google_sub=? RETURNING id",Date.now(),id,owner,account.google_sub);if(!changed)fail('mail_opportunity_not_found',404);return json({id,read:true});}
   if(request.method==='POST'&&action==='prepare'){const input=await payload(request);if(Object.keys(input).some(k=>!['cvVersionId','generalTemplate'].includes(k)))fail('invalid_payload');return json(await prepareOwnedMailOpportunity(env,context,id,input));}
   return json({error:'method_not_allowed'},405);
- }catch(error){return json({error:/^[a-z_]{3,80}$/.test(error.code||'')?error.code:'mail_opportunities_unavailable'},error.status||503);}
+ }catch(error){return storageFailureResponse(error,env)||json({error:/^[a-z_]{3,80}$/.test(error.code||'')?error.code:'mail_opportunities_unavailable'},error.status||503);}
 }

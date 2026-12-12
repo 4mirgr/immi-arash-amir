@@ -1,12 +1,12 @@
 import {SaveMailDraft,ScheduleMailAction} from './mail-actions';
-import {ApplicationMailPreview,applicationDocumentError,publicMailDraft} from './opportunity-mail';
+import {ApplicationMailPreview,applicationDocumentError,publicMailDraft,prepareOpportunityPreview} from './opportunity-mail';
 import {interfaceLocale,useInterfaceLanguage} from './interface-locale.mjs';
 import React,{useEffect,useRef,useState} from 'react';
 import {Mail,Send,RefreshCw,FileText,X} from 'lucide-react';
-import {api,apiResponse} from './api';
+import {api,apiResponse,storageDailyReadLimitNotice} from './api';
 import {MixedText} from './mixed-text';
 import {googleAccountLabel} from './google-account-labels.mjs';
-import {prepareRecipientBatch,sendRecipientBatch,scheduleRecipientBatch} from './opportunity-recipient-batch.mjs';
+import {sendRecipientBatch,scheduleRecipientBatch} from './opportunity-recipient-batch.mjs';
 import './opportunity-bulk-mail.css';
 import './send-action-dock.css';
 import {FloatingSendDock} from './send-action-dock';
@@ -26,7 +26,7 @@ export function OpportunityBulkMail(props){
 }
 function ScopedOpportunityBulkMail({person,opportunities,onClose,onOpenSettings,onBusyChange,notify=()=>{}}){
  const language=useInterfaceLanguage(),t=(fa,en)=>language==='en'?en:fa;
- const reason=value=>applicationDocumentError(value,language)||rawReason(value);
+ const reason=value=>storageDailyReadLimitNotice({code:value},language==='en')||applicationDocumentError(value,language)||rawReason(value);
  const scope=person+':'+opportunities.map(item=>item.id).join(','),identity=useRef(scope),mounted=useRef(true),operation=useRef(0),lock=useRef(false),draftTarget=useRef(null),finalTarget=useRef(null),settingsTarget=useRef(null),preparationAbort=useRef(null);
  if(identity.current!==scope){identity.current=scope;operation.current++;}
  const active=seq=>mounted.current&&identity.current===scope&&operation.current===seq;
@@ -43,11 +43,11 @@ function ScopedOpportunityBulkMail({person,opportunities,onClose,onOpenSettings,
   try{
    const [cvs,presets,primary,secondary]=await Promise.all([api('cv/versions?profile='+person),api('presets?profile='+person),readAccount('primary'),readAccount('secondary')]);
    if(!active(seq))return;const versions=rows(cvs),templates=rows(presets);setData({cvs:versions,presets:templates,accounts:{primary,secondary}});setCvId(versions.find(item=>item.isDefault||item.is_default)?.id||versions[0]?.id||'');setPresetId(templates.find(item=>item.isDefault||item.is_default)?.id||'');
-  }catch(e){if(active(seq))setError(reason(e.message));}finally{if(active(seq)){setBusy('');lock.current=false;}}
+  }catch(e){if(active(seq))setError(storageDailyReadLimitNotice(e,language==='en')||reason(e.message));}finally{if(active(seq)){setBusy('');lock.current=false;}}
  }
  async function readAccount(slot){
   try{return await api('google/status?profile='+person+'&mailbox='+slot);}
-  catch{return {statusUnavailable:true};}
+  catch(error){return {statusUnavailable:true,...(error?.code==='storage_daily_read_limit'?{pause:error}:{})};}
  }
  async function refreshAccounts(){
   if(lock.current||consumed)return;lock.current=true;const seq=++operation.current;setBusy('accounts');setError('');clearReview();
@@ -56,7 +56,7 @@ function ScopedOpportunityBulkMail({person,opportunities,onClose,onOpenSettings,
  }
  async function downloadCV(){
   if(lock.current||!cvId)return;lock.current=true;const seq=++operation.current;setBusy('cv');setError('');
-  try{const response=await apiResponse('cv/export?'+new URLSearchParams({profile:person,id:cvId,format:'docx'})),blob=await response.blob();if(!active(seq))return;const url=URL.createObjectURL(blob),anchor=document.createElement('a');anchor.href=url;anchor.download=person+'-application-cv.docx';anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){if(active(seq))setError(reason(e.message));}finally{if(active(seq)){lock.current=false;setBusy('');}}
+  try{const response=await apiResponse('cv/export?'+new URLSearchParams({profile:person,id:cvId,format:'docx'})),blob=await response.blob();if(!active(seq))return;const url=URL.createObjectURL(blob),anchor=document.createElement('a');anchor.href=url;anchor.download=person+'-application-cv.docx';anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){if(active(seq))setError(storageDailyReadLimitNotice(e,language==='en')||reason(e.message));}finally{if(active(seq)){lock.current=false;setBusy('');}}
  }
  async function readDraft(path,parentSignal){
   const controller=new AbortController(),stop=()=>controller.abort();
@@ -89,7 +89,12 @@ function ScopedOpportunityBulkMail({person,opportunities,onClose,onOpenSettings,
       if(!data.presets.some(item=>item.name===pack.templateName))throw Error('قالب A/B/C این حساب موجود نیست؛ از تنظیمات حساب آن را اضافه کنید.');
      }
      next[index]={opportunity,source,pack,recipients,reviewed:false,error:''};
-    }catch(e){if(!active(seq)||controller.signal.aborted)return;next[index]={opportunity,recipients:[],reviewed:false,error:reason(e.message)};}
+    }catch(e){if(!active(seq)||controller.signal.aborted)return;
+     if(e?.code==='storage_daily_read_limit'){
+      controller.abort();
+      setError(storageDailyReadLimitNotice(e,language==='en'));return;
+     }
+     next[index]={opportunity,recipients:[],reviewed:false,error:reason(e.message)};}
     if(active(seq))setDrafts(next.filter(Boolean));
    }}
    await Promise.allSettled(Array.from({length:Math.min(2,opportunities.length)},()=>worker()));
@@ -116,8 +121,8 @@ function ScopedOpportunityBulkMail({person,opportunities,onClose,onOpenSettings,
     }
     plans.push({opportunityId:draft.opportunity.id,presetId:selectedPreset,cvVersionId:cvId,mailbox,recipients:draft.recipients,...(application?{application}:{})});
    }
-   const result=await prepareRecipientBatch({api,person,plans,isActive:()=>active(seq)});if(active(seq))setPrepared(result);
-  }catch(e){if(active(seq))setError(reason(e.message));}finally{if(active(seq)){setBusy('');lock.current=false;}}
+   const result=await prepareOpportunityPreview({person,plans,isActive:()=>active(seq)});if(active(seq))setPrepared(result);
+  }catch(e){if(active(seq))setError(storageDailyReadLimitNotice(e,language==='en')||reason(e.message));}finally{if(active(seq)){setBusy('');lock.current=false;}}
  }
  const schedulePolicies=prepared?.entries.map(entry=>drafts.find(draft=>draft.opportunity.id===entry.opportunityId)?.source?.scheduling)||[];
  const scheduleRestriction=prepared?.entries.length>3?t('برای زمان‌بندی حداکثر سه گیرنده انتخاب کنید.','Choose up to three recipients to schedule.')
@@ -133,15 +138,19 @@ function ScopedOpportunityBulkMail({person,opportunities,onClose,onOpenSettings,
    const input={api,person,prepared,isActive:()=>active(seq),confirmReviewed:true,onProgress:(item,all)=>{if(active(seq))setResults([...all]);}};
    const result=scheduling?await scheduleRecipientBatch({...input,confirmSend:true,sendAfter}):await sendRecipientBatch(input);
    if(active(seq)){setResults(result.results||result.items||[]);notify('نتیجهٔ هر نشانی در همین بخش نمایش داده شد.');}
-  }catch(e){if(active(seq))setError(reason(e.message));}finally{if(active(seq)){setBusy('');lock.current=false;}}
+  }catch(e){if(active(seq))setError(storageDailyReadLimitNotice(e,language==='en')||reason(e.message));}finally{if(active(seq)){setBusy('');lock.current=false;}}
  }
  const readyDrafts=drafts.filter(item=>!item.error&&item.recipients.length),count=readyDrafts.reduce((sum,item)=>sum+item.recipients.length,0);
+ const quickSchedule=prepared?.entries.length>0&&!consumed&&!scheduleRestriction&&<ScheduleMailAction
+  disabled={!!busy||!reviewed||!canSend} onSchedule={deliver}
+  summary={<><bdi>{account?.email}</bdi> → <bdi>{prepared.entries.map(entry=>entry.recipient).join(', ')}</bdi></>}/>;
  const bulkDisabled=!!busy||consumed;
  const scheduledCount=results.filter(item=>item.status==='scheduled').length,scheduledAll=Boolean(scheduleAttempt&&!busy&&scheduledCount&&scheduledCount===prepared?.entries.length);
  const sentCount=results.filter(item=>item.status==='sent').length,unknownOutcome=results.some(item=>['delivery_unknown','queue_unknown','sending','schedule_unknown'].includes(item.status)),sentAll=Boolean(consumed&&!busy&&prepared?.entries?.length&&sentCount===prepared.entries.length&&!unknownOutcome),outcome=busy==='schedule'?'scheduling':scheduledAll?'scheduled':busy==='send'?'sending':sentAll?'sent':unknownOutcome?'unknown':consumed?'partial':'ready';
  const selectedAdCount=prepared?new Set(prepared.entries.map(item=>item.opportunityId)).size:opportunities.length;
  const bulkLabel=scheduleAttempt?(busy?t('در حال زمان‌بندی…','Scheduling…'):scheduledAll?t('زمان‌بندی شد','Scheduled'):t('نتیجهٔ زمان‌بندی را بررسی کنید','Check scheduling results')):busy==='send'?t('در حال ارسال…','Sending…'):busy?t('در حال آماده‌سازی…','Preparing…'):sentAll?t('ارسال شد','Sent'):consumed?t('نتیجهٔ ارسال را بررسی کنید','Review the send results'):prepared&&reviewed?t('تأیید و ارسال برای ','Confirm and send for ')+selectedAdCount.toLocaleString(interfaceLocale('fa-IR'))+t(' آگهی',' advertisements'):t('ارسال برای ','Send for ')+opportunities.length.toLocaleString(interfaceLocale('fa-IR'))+t(' آگهی',' advertisements');
- const bulkHint=consumed?'نتیجهٔ این نوبت پایین نمایش داده می‌شود.':!data?(busy?'در حال دریافت…':'اطلاعات آماده نشد؛ برای دریافت دوباره، ارسال گروهی را بزنید.'):account?.statusUnavailable?'وضعیت Gmail دریافت نشد؛ ابتدا وضعیت فرستنده را دوباره بررسی کنید.':!canSend?'ابتدا Gmail همین حساب را متصل کنید یا فرستندهٔ متصل را انتخاب کنید.':!cvId?'رزومهٔ پیوست را برای این گروه انتخاب کنید.':person!=='arash'&&!presetId?'قالب ایمیل را برای این گروه انتخاب کنید.':!drafts.length?'۱. نامه‌های اختصاصی را آماده کنید؛ ۲. هر نامه را بررسی کنید؛ ۳. ارسال نهایی گروهی را بزنید.':!readyDrafts.length?'برای این انتخاب‌ها گیرندهٔ آماده‌ای پیدا نشد؛ موارد را بررسی کنید.':!prepared?(readyDrafts.some(item=>!item.reviewed)?'نامه و گیرنده‌های هر مرکز را باز کنید و تیک بازبینی آن را بزنید.':'نامه‌ها بازبینی شده‌اند؛ پیش‌نمایش نهایی را باز کنید.'):!reviewed?'پیش‌نمایش نهایی را بخوانید و تأیید ارسال را بزنید.':'فقط پیام‌های بازبینی‌شده از صندوق انتخاب‌شده ارسال می‌شوند.';
+ const pauseNotice=storageDailyReadLimitNotice(account?.pause,language==='en');
+ const bulkHint=pauseNotice|| (consumed?'نتیجهٔ این نوبت پایین نمایش داده می‌شود.':!data?(busy?'در حال دریافت…':'اطلاعات آماده نشد؛ برای دریافت دوباره، ارسال گروهی را بزنید.'):account?.statusUnavailable?'وضعیت Gmail دریافت نشد؛ ابتدا وضعیت فرستنده را دوباره بررسی کنید.':!canSend?'ابتدا Gmail همین حساب را متصل کنید یا فرستندهٔ متصل را انتخاب کنید.':!cvId?'رزومهٔ پیوست را برای این گروه انتخاب کنید.':person!=='arash'&&!presetId?'قالب ایمیل را برای این گروه انتخاب کنید.':!drafts.length?'۱. نامه‌های اختصاصی را آماده کنید؛ ۲. هر نامه را بررسی کنید؛ ۳. ارسال نهایی گروهی را بزنید.':!readyDrafts.length?'برای این انتخاب‌ها گیرندهٔ آماده‌ای پیدا نشد؛ موارد را بررسی کنید.':!prepared?(readyDrafts.some(item=>!item.reviewed)?'نامه و گیرنده‌های هر مرکز را باز کنید و تیک بازبینی آن را بزنید.':'نامه‌ها بازبینی شده‌اند؛ پیش‌نمایش نهایی را باز کنید.'):!reviewed?'پیش‌نمایش نهایی را بخوانید و تأیید ارسال را بزنید.':'فقط پیام‌های بازبینی‌شده از صندوق انتخاب‌شده ارسال می‌شوند.');
  function focusStep(target,control){const node=target.current;node?.scrollIntoView({behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'center'});(control?node?.querySelector(control):node)?.focus({preventScroll:true});}
  function primaryBulkSend(){
   if(bulkDisabled)return;
@@ -158,7 +167,7 @@ function ScopedOpportunityBulkMail({person,opportunities,onClose,onOpenSettings,
  return <section className="opportunity-bulk-mail panel opportunity-bulk-mail-with-dock" aria-label="ارسال دسته‌ای برای آگهی‌های منتخب" dir="rtl">
   <div className="section-head"><div><h3><Mail size={18}/> ارسال برای آگهی‌های منتخب</h3><p className="section-help">برای هر مرکز نامهٔ خودش و برای هر نشانی یک ایمیل جدا آماده می‌شود؛ گیرنده‌ها آدرس یکدیگر را نمی‌بینند.</p></div><button type="button" className="icon" aria-label="بستن ارسال دسته‌ای" disabled={!!busy} onClick={onClose}><X size={17}/></button></div>
   <p className="section-help">{opportunities.length.toLocaleString(interfaceLocale('fa-IR'))} آگهی · سقف هر نوبت ۲۰ پیام و سقف واقعی همان حساب است. انتخاب پیش‌فرض همهٔ ایمیل‌های منتشرشدهٔ هر آگهی است؛ ارسال فقط پس از بازبینی و تأیید شما انجام می‌شود.</p>
-  <FloatingSendDock><div className="send-action-dock send-action-dock-floating" aria-label="اقدام ارسال گروهی"><div><strong>{t('ارسال گروهی ایمیل‌ها','Send application emails as a batch')}</strong><small id="bulk-send-hint" role="status">{bulkHint}</small>{consumed&&<span className="send-progress-summary" data-outcome={outcome} role="status">{scheduleAttempt?t('زمان‌بندی شد ','Scheduled '):t('ارسال تأییدشده: ','Confirmed sends: ')}{(scheduleAttempt?scheduledCount:sentCount).toLocaleString(interfaceLocale('fa-IR'))}{t(' از ',' of ')}{(prepared?.entries?.length||count).toLocaleString(interfaceLocale('fa-IR'))}{unknownOutcome&&t('؛ بعضی نتیجه‌ها نامشخص است','; some outcomes are unknown')}</span>}</div><button type="button" className="primary send-execute-button" data-delivery-state={outcome} aria-busy={Boolean(busy)} aria-describedby="bulk-send-hint" disabled={bulkDisabled} onClick={primaryBulkSend}>{busy?<RefreshCw size={17} className="spin"/>:<Send size={17}/>}<span>{bulkLabel}</span></button></div></FloatingSendDock>
+  <FloatingSendDock><div className="send-action-dock send-action-dock-floating" aria-label="اقدام ارسال گروهی"><div><strong>{t('ارسال گروهی ایمیل‌ها','Send application emails as a batch')}</strong><small id="bulk-send-hint" role="status">{bulkHint}</small>{consumed&&<span className="send-progress-summary" data-outcome={outcome} role="status">{scheduleAttempt?t('زمان‌بندی شد ','Scheduled '):t('ارسال تأییدشده: ','Confirmed sends: ')}{(scheduleAttempt?scheduledCount:sentCount).toLocaleString(interfaceLocale('fa-IR'))}{t(' از ',' of ')}{(prepared?.entries?.length||count).toLocaleString(interfaceLocale('fa-IR'))}{unknownOutcome&&t('؛ بعضی نتیجه‌ها نامشخص است','; some outcomes are unknown')}</span>}</div><div className="mail-dock-controls"><button type="button" className="primary send-execute-button" data-delivery-state={outcome} aria-busy={Boolean(busy)} aria-describedby="bulk-send-hint" disabled={bulkDisabled} onClick={primaryBulkSend}>{busy?<RefreshCw size={17} className="spin"/>:<Send size={17}/>}<span>{bulkLabel}</span></button>{quickSchedule}</div></div></FloatingSendDock>
   {error&&<p className="notice" role="alert"><MixedText>{reason(error)}</MixedText></p>}
   {!data?<button className="secondary" disabled={!!busy} type="button" onClick={loadSetup}><RefreshCw size={15}/>{busy?'در حال دریافت…':'دریافت دوبارهٔ تنظیمات'}</button>:<>
    <div className="bulk-mail-settings" ref={settingsTarget}>
@@ -167,7 +176,7 @@ function ScopedOpportunityBulkMail({person,opportunities,onClose,onOpenSettings,
     {person==='arash'?<label>سبک نامه<select aria-label="سبک نامهٔ دسته‌ای" value={variant} disabled={!!busy||consumed} onChange={e=>change(setVariant,e.target.value)}><option value="auto">متناسب با هر مرکز</option><option value="A">A · شبکهٔ درمانی</option><option value="B">B · کلینیک مستقل</option><option value="C">C · منطقهٔ روستایی</option></select></label>:<label>قالب ایمیل<select data-bulk-preset aria-label="قالب ارسال دسته‌ای" value={presetId} disabled={!!busy||consumed} onChange={e=>change(setPresetId,e.target.value)}><option value="">قالب را انتخاب کنید</option>{data.presets.map(item=><option key={item.id} value={item.id}>{item.name||item.subject||'قالب'}</option>)}</select></label>}
    </div>
    {cvId&&<button type="button" className="text-button" disabled={!!busy} onClick={downloadCV}><FileText size={14}/>دریافت همین رزومه برای بازبینی</button>}
-   {account?.statusUnavailable?<p className="notice">وضعیت Gmail دریافت نشد؛ این خطا به معنی قطع اتصال نیست. <button type="button" className="text-button" disabled={!!busy||consumed} onClick={refreshAccounts}>بررسی دوبارهٔ وضعیت Gmail</button></p>:!canSend&&<p className="notice">اتصال و مجوز ارسال Gmail همین صندوق لازم است. <button type="button" className="text-button" onClick={onOpenSettings}>تنظیمات حساب</button></p>}
+   {pauseNotice?<p className="notice">{pauseNotice}</p>:account?.statusUnavailable?<p className="notice">وضعیت Gmail دریافت نشد؛ این خطا به معنی قطع اتصال نیست. <button type="button" className="text-button" disabled={!!busy||consumed} onClick={refreshAccounts}>بررسی دوبارهٔ وضعیت Gmail</button></p>:!canSend&&<p className="notice">اتصال و مجوز ارسال Gmail همین صندوق لازم است. <button type="button" className="text-button" onClick={onOpenSettings}>تنظیمات حساب</button></p>}
    <button className="secondary" type="button" disabled={!!busy||!cvId||!canSend||consumed||(person!=='arash'&&!presetId)} onClick={prepareDrafts}><FileText size={15}/>{busy==='drafts'?'در حال آماده‌سازی مرکزها…':'آماده‌کردن نامه‌ها و گیرنده‌ها'}</button>
    {busy==='drafts'&&<div className="bulk-preparation-status"><p className="section-help" role="status">نامه‌های دو مرکز هم‌زمان آماده می‌شوند؛ نتیجه‌ها به‌ترتیب انتخاب شما نمایش داده می‌شوند.</p><button type="button" className="secondary" onClick={cancelDraftPreparation}>توقف آماده‌سازی نامه‌ها</button></div>}
    {drafts.length>0&&<div className="bulk-mail-drafts" ref={draftTarget} tabIndex={-1}>{drafts.map(draft=><details key={draft.opportunity.id} className="bulk-mail-draft"><summary><MixedText>{name(draft.opportunity)}</MixedText><span>{draft.error?'نیازمند بررسی':draft.recipients.length.toLocaleString(interfaceLocale('fa-IR'))+' گیرنده'}</span></summary>

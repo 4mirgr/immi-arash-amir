@@ -1,7 +1,7 @@
 import {interfaceLocale,useInterfaceLanguage} from './interface-locale.mjs';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {FloatingSendDock} from './send-action-dock';
-import {BriefcaseBusiness, ExternalLink, RefreshCw, Search, ChevronLeft, ChevronRight, ChevronDown, Mail, MapPin} from 'lucide-react';
+import {FilePenLine,BriefcaseBusiness, ExternalLink, RefreshCw, Search, ChevronLeft, ChevronRight, ChevronDown, Mail, MapPin} from 'lucide-react';
 import {api} from './api';
 import {opportunityGet,readOpportunityPage,opportunityReadFailure,opportunityReadMessage} from './opportunity-load-status.mjs';
 import {MixedText} from './mixed-text';
@@ -64,7 +64,7 @@ function OpportunityEvidence({item}){
  </div>;
 }
 
-export function JobOpportunitiesPanel({person,notify,onOpenSettings,onLinkedInLeads,workspaceOwnerId=null}){
+export function JobOpportunitiesPanel({person,notify,onOpenSettings,onLinkedInLeads,onOpenDrafts,pauseUntil=0,workspaceOwnerId=null}){
  const language=useInterfaceLanguage(),t=(fa,en)=>language==='en'?en:fa;
  const checkpoint=useMemo(()=>readCheckpoint(workspaceOwnerId,person,'opportunities'),[workspaceOwnerId,person]);
  const draftCheckpoint=useRef(checkpoint||{}),restorePending=useRef(Boolean(checkpoint?.openOpportunityId)),checkpointReady=useRef(!checkpoint?.openOpportunityId),lastPerson=useRef(person);
@@ -98,8 +98,13 @@ export function JobOpportunitiesPanel({person,notify,onOpenSettings,onLinkedInLe
  const requestScope=JSON.stringify([workspaceOwnerId,person,effectiveCountry,effectiveState,kind,submittedQuery,includeClosed,page,trust,types,clinicalFocus,ruralOnly,sort]);
  const sourceScope=JSON.stringify([workspaceOwnerId,person,effectiveCountry]);
  useEffect(()=>{setOfficial(checkpoint?.official??true);setUnofficial(checkpoint?.unofficial??(person==='arash'));},[person,checkpoint]);
+ const [sourcesOpen,setSourcesOpen]=useState(false),[localPause,setLocalPause]=useState(null);
+ const pauseDeadline=Math.max(pauseUntil,localPause?.scope===ownerScope?localPause.until:0);
+ const [,setRetryCheck]=useState(0);
+ const waitingForReset=pauseDeadline>Date.now();
+ const deadlineRef=useRef(pauseDeadline);deadlineRef.current=pauseDeadline;
  const [readyScope,setReadyScope]=useState(null),snapshots=useRef(new Map()),sourceSnapshot=useRef(null);
- const flight=useRef(null),sourceFlight=useRef(null),readHealth=useRef({scope:null}),sourceHealthRef=useRef({scope:null}),smallReadsUntil=useRef(0),storagePause=useRef(null);
+ const flight=useRef(null),sourceFlight=useRef(null),readHealth=useRef({scope:null}),sourceHealthRef=useRef({scope:null}),smallReadsUntil=useRef(0);
  const listFailure=error?.scope===requestScope?error.failure:null,sourceFailure=sourceError?.scope===sourceScope?sourceError.failure:null;
  const listReady=readyScope===requestScope;
  const load=useCallback(async({background=false}={})=>{
@@ -108,9 +113,7 @@ export function JobOpportunitiesPanel({person,notify,onOpenSettings,onLinkedInLe
   const cached=snapshots.current.get(requestScope);
   if(cached){setItems(cached.items);setTotal(cached.total);setReadyScope(requestScope);}
   else{setItems([]);setTotal(0);setReadyScope(null);}
-  if(!noSelection&&storagePause.current?.owner===ownerScope&&now<storagePause.current.failure.retryAt){
-   setError({scope:requestScope,failure:{...storagePause.current.failure,kind:'list',cached:Boolean(cached)}});setBusy(false);return;
-  }
+  if(!noSelection&&now<deadlineRef.current){setBusy(false);return;}
   const token=new AbortController();flight.current=token;
   const current=()=>flight.current===token&&!token.signal.aborted;
   if(!background)setBusy(true);
@@ -126,13 +129,13 @@ export function JobOpportunitiesPanel({person,notify,onOpenSettings,onLinkedInLe
    const records=rows.filter(item=>availableTo(item,person)),count=Number.isFinite(data?.total)?data.total:records.length;
    snapshots.current.delete(requestScope);snapshots.current.set(requestScope,{items:records,total:count});
    if(snapshots.current.size>8)snapshots.current.delete(snapshots.current.keys().next().value);
-   readHealth.current={scope:requestScope,failures:0,next:0,retryAt:0};
+   readHealth.current={scope:requestScope,failures:0,next:Date.now()+300000,retryAt:0};
    setReadyScope(requestScope);setItems(records);setTotal(count);setError(null);
    if(person==='arash'&&['pesci_readiness','employment'].includes(data?.goalMode))setGpGoalMode(data.goalMode);
   }catch(reason){
    if(!current())return;
    const failure=opportunityReadFailure(reason,Boolean(cached)),terminal=failure.type==='auth';
-   if(failure.type==='budget'&&failure.retryAt>now)storagePause.current={owner:ownerScope,failure};
+   if(failure.type==='budget'&&failure.retryAt>now)setLocalPause({scope:ownerScope,until:failure.retryAt});
    if(terminal){snapshots.current.clear();setItems([]);setTotal(0);setReadyScope(null);closeArashRow();}
    const failures=(readHealth.current.scope===requestScope?readHealth.current.failures||0:0)+1;
    readHealth.current={scope:requestScope,failures,retryAt:failure.retryAt,next:Date.now()+Math.min(300000,30000*2**Math.min(failures,4))};
@@ -144,7 +147,7 @@ export function JobOpportunitiesPanel({person,notify,onOpenSettings,onLinkedInLe
   if(sourceFlight.current||sourceHealthRef.current.scope===sourceScope&&(now<sourceHealthRef.current.retryAt||background&&now<sourceHealthRef.current.next))return;
   const cached=sourceSnapshot.current?.scope===sourceScope?sourceSnapshot.current:null;
   setSources(cached?.sources||[]);setAutomation(cached?.automation||null);
-  if(storagePause.current?.owner===ownerScope&&now<storagePause.current.failure.retryAt){setSourceError({scope:sourceScope,failure:{...storagePause.current.failure,kind:'sources',cached:Boolean(cached)}});return;}
+  if(now<deadlineRef.current||!sourcesOpen)return;
   const token=new AbortController();sourceFlight.current=token;
   const current=()=>sourceFlight.current===token&&!token.signal.aborted;
   try{
@@ -158,17 +161,40 @@ export function JobOpportunitiesPanel({person,notify,onOpenSettings,onLinkedInLe
   }catch(reason){
    if(!current())return;
    const failure=opportunityReadFailure(reason,Boolean(cached),'sources');
-   if(failure.type==='budget'&&failure.retryAt>now)storagePause.current={owner:ownerScope,failure};
+   if(failure.type==='budget'&&failure.retryAt>now)setLocalPause({scope:ownerScope,until:failure.retryAt});
    if(failure.type==='auth'){sourceSnapshot.current=null;setSources([]);setAutomation(null);}
    sourceHealthRef.current={scope:sourceScope,retryAt:failure.retryAt,next:Date.now()+60000};
    setSourceError({scope:sourceScope,failure:failure.type==='auth'?{...failure,cached:false}:failure});
   }finally{if(current())sourceFlight.current=null;}
- },[person,sourceScope,ownerScope,effectiveCountry]);
+ },[person,sourceScope,ownerScope,sourcesOpen,effectiveCountry]);
  const loadCurrent=useRef(load);loadCurrent.current=load;
  const loadCurrentSources=useRef(loadSources);loadCurrentSources.current=loadSources;
  useEffect(()=>{load();return()=>{flight.current?.abort();flight.current=null;};},[load]);
- useEffect(()=>{loadSources();return()=>{sourceFlight.current?.abort();sourceFlight.current=null;};},[loadSources]);
- useEffect(()=>{const tick=()=>{if(document.visibilityState==='visible'&&navigator.onLine!==false){loadCurrent.current({background:true});loadCurrentSources.current({background:true});}};const wake=()=>{readHealth.current.next=0;tick();};const timer=setInterval(tick,60000);window.addEventListener('online',wake);document.addEventListener('visibilitychange',wake);return()=>{clearInterval(timer);window.removeEventListener('online',wake);document.removeEventListener('visibilitychange',wake);};},[]);
+ useEffect(()=>{if(sourcesOpen)loadSources({background:true});return()=>{sourceFlight.current?.abort();sourceFlight.current=null;};},[loadSources,sourcesOpen]);
+ useEffect(()=>{
+  const tick=()=>{
+   if(document.visibilityState!=='visible'||navigator.onLine===false||Date.now()<pauseDeadline)return;
+   loadCurrent.current({background:true});
+   loadCurrentSources.current({background:true});
+  };
+  const wake=()=>{if(readHealth.current.failures)readHealth.current.next=0;tick();};
+  const timer=setInterval(tick,60000);
+  window.addEventListener('online',wake);document.addEventListener('visibilitychange',wake);
+  return()=>{clearInterval(timer);window.removeEventListener('online',wake);document.removeEventListener('visibilitychange',wake);};
+ },[pauseDeadline]);
+ useEffect(()=>{
+  if(!pauseDeadline||pauseDeadline<=Date.now())return;
+  const timer=setTimeout(()=>{
+   // Only reload read endpoints. The refresh command may start a collection,
+   // so it must always require a separate user action.
+   setRetryCheck(value=>value+1);
+   readHealth.current.next=0;sourceHealthRef.current.next=0;
+   if(document.visibilityState==='visible'&&navigator.onLine!==false){
+    loadCurrent.current();loadCurrentSources.current();
+   }
+  },Math.max(0,pauseDeadline-Date.now())+100);
+  return()=>clearTimeout(timer);
+ },[pauseDeadline]);
  useEffect(()=>{if(lastPerson.current===person)return;lastPerson.current=person;restorePending.current=false;checkpointReady.current=true;draftCheckpoint.current={};snapshots.current.clear();sourceSnapshot.current=null;readHealth.current={scope:null};sourceHealthRef.current={scope:null};smallReadsUntil.current=0;setReadyScope(null);setError(null);setSourceError(null);setMailOpportunity(null);setGpOpportunity(null);setGpSelection(null);setGpGoalMode('pesci_readiness');setItems([]);setSources([]);setAutomation(null);setQuery('');setSubmittedQuery('');setPage(0);setCountry('AU');setState('all');setKind('all');setClinicalFocus(person==='arash'?'medical':'all');setTypes(person==='arash'?['job']:TYPES.map(([id])=>id));setRuralOnly(false);setSort(person==='arash'?'fit':'newest');setExpanded(null);setHistory({});setHistoryOpen(null);setHistoryBusy(null);setHistoryError('');setCheckNote('');setChecking(false);},[person]);
  function closeArashRow(){if(person!=='arash')return;setArashRowKey(null);setGpOpportunity(null);setMailOpportunity(null);setGpSelection(null);}
  const previousListScope=useRef(null);
@@ -203,7 +229,15 @@ export function JobOpportunitiesPanel({person,notify,onOpenSettings,onLinkedInLe
  const groups=useMemo(()=>{const result=new Map();for(const item of items){const id=organizationId(item),key=id||'ungrouped';if(!result.has(key))result.set(key,{id,name:id?organizationName(item):'فرصت‌های بدون ارتباط تأییدشده با یک مجموعه',items:[]});result.get(key).items.push(item);}return [...result.values()];},[items]);
  function changeFilter(setter,value){setPage(0);setHistoryOpen(null);setter(value);}
  function toggleType(id){setPage(0);setTypes(current=>current.includes(id)?current.filter(value=>value!==id):[...current,id]);}
- async function refreshSources(){const requestedOwner=person;setChecking(true);setCheckNote('');try{const result=await api('opportunities/refresh?'+new URLSearchParams({profile:person,country:effectiveCountry}),{method:'POST',body:'{}'});if(owner.current!==requestedOwner)return;const message=result.status==='failed'?'دریافت تازه ناموفق بود؛ وضعیت هر منبع را بررسی کنید.':result.status==='cooldown'?'منبع هنوز در فاصلهٔ مجاز دریافت است؛ دادهٔ ذخیره‌شده نمایش داده می‌شود.':'درخواست بررسی منابع ثبت شد؛ نتیجه و زمان هر منبع جداگانه نمایش داده می‌شود.';setCheckNote(message);notify?.(message);await Promise.all([loadCurrent.current(),loadCurrentSources.current()]);}catch(e){if(owner.current===requestedOwner)setCheckNote(e.message||'بررسی منابع انجام نشد.');}finally{if(owner.current===requestedOwner)setChecking(false);}}
+ async function refreshSources(){
+  if(waitingForReset||checking||busy)return;
+  const requestedOwner=person;setChecking(true);setCheckNote('');try{const result=await api('opportunities/refresh?'+new URLSearchParams({profile:person,country:effectiveCountry}),{method:'POST',body:'{}'});if(owner.current!==requestedOwner)return;const message=result.status==='failed'?'دریافت تازه ناموفق بود؛ وضعیت هر منبع را بررسی کنید.':result.status==='cooldown'?'منبع هنوز در فاصلهٔ مجاز دریافت است؛ دادهٔ ذخیره‌شده نمایش داده می‌شود.':'درخواست بررسی منابع ثبت شد؛ نتیجه و زمان هر منبع جداگانه نمایش داده می‌شود.';setCheckNote(message);notify?.(message);await Promise.all([loadCurrent.current(),loadCurrentSources.current()]);}catch(e){
+   if(owner.current!==requestedOwner)return;
+   const failure=opportunityReadFailure(e,Boolean(sourceSnapshot.current),'sources');
+   if(failure.type==='budget'&&failure.retryAt>Date.now())setLocalPause({scope:ownerScope,until:failure.retryAt});
+   else setCheckNote(opportunityReadMessage(failure,language==='en'));
+  }finally{if(owner.current===requestedOwner)setChecking(false);}
+ }
  async function toggleHistory(id){if(historyOpen===id){setHistoryOpen(null);return;}setHistoryOpen(id);setHistoryError('');if(history[id])return;const requestedOwner=person;setHistoryBusy(id);try{const data=await api('opportunities/organizations/'+encodeURIComponent(id)+'?'+new URLSearchParams({profile:person,country:effectiveCountry}));if(owner.current!==requestedOwner)return;setHistory(current=>({...current,[id]:list(data?.opportunities||data?.editions||data?.history||(Array.isArray(data)?data:[])).filter(item=>availableTo(item,person))}));}catch(e){if(owner.current===requestedOwner)setHistoryError(e.message||'تاریخچهٔ این مجموعه در دسترس نیست.');}finally{if(owner.current===requestedOwner)setHistoryBusy(null);}}
  async function copyQuestions(item){const prompts=['Could you confirm whether this position is currently accepting applications from international medical graduates?', 'Is visa sponsorship available for the successful applicant?', 'What registration pathway and supervision level does this position require?'];if(person==='arash')prompts.push('Can the position support the relevant PESCI process, and what conditions must be met before an offer is made?');try{await navigator.clipboard.writeText(['Regarding: '+text(item.title),...prompts.map((q,i)=>(i+1)+'. '+q),safeLink(item.url)||''].join('\n'));notify?.('پرسش‌های بررسی شرایط کپی شد؛ پیامی ارسال نشد.');}catch{notify?.('کپی انجام نشد؛ اجازهٔ Clipboard مرورگر را بررسی کنید.');}}
  const bulkEligible=item=>Boolean(item?.id)&&!['closed','source_removed','future'].includes(item.status);
@@ -267,7 +301,7 @@ export function JobOpportunitiesPanel({person,notify,onOpenSettings,onLinkedInLe
  const automationStatus=(<div className="notice" aria-label="وضعیت اجرای خودکار جست‌وجو"><strong>جست‌وجوی خودکار روی سرور</strong><p>بررسی نوبتی منابع هر ساعت؛ چرخهٔ معمول هر منبع {automation?.typicalSourceCycleHours?.length?('حدود '+automation.typicalSourceCycleHours[1].toLocaleString(interfaceLocale('fa-IR'))+' ساعت است؛ در خطا طولانی‌تر می‌شود.'):'به تعداد منابع و فاصلهٔ مجاز دریافت وابسته است.'} {t('بررسی منابع روی سرور ادامه دارد. این صفحه هر دقیقه از دادهٔ ذخیره‌شده تازه می‌شود.','Source checks continue on the server. This view refreshes from stored listings every minute.')}</p>{automation?.observed?<p role="status">آخرین شروع اجرای زمان‌بندی‌شده: {date(automation.lastStartedAt)} · پایان: {date(automation.lastFinishedAt)} · {automation.status==='completed'?'اجرا پایان یافت':automation.status==='partial_failure'?'بخشی از منابع با خطا روبه‌رو شدند':automation.status==='running'?'در حال اجرا':'اجرای اخیر ناموفق بود'}{automation.overdue?' · رسید اجرای تازه بیش از ۲٫۵ ساعت ثبت نشده؛ نیازمند بررسی سرور':''}</p>:<p className="muted">هنوز رسید اجرای زمان‌بندی‌شده دریافت نشده است؛ تاریخ دریافت هر منبع به‌تنهایی اثبات اجرای cron نیست.</p>}</div>);
  const readNotice=(failure,reload)=>failure&&<div className="notice opportunity-read-error" role="alert"><span>{opportunityReadMessage(failure,language==='en')}</span>{(failure.status||failure.code)&&<small><bdi dir="ltr">{[failure.status?'HTTP '+failure.status:null,failure.code].filter(Boolean).join(' · ')}</bdi></small>}<button type="button" className="text-button" disabled={busy||failure.retryAt>Date.now()} onClick={()=>reload()}>{t('دریافت دوباره','Retry')}</button></div>;
  const sourceHealth=(<details style={{marginTop:14}}><summary>پوشش و سلامت منابع ({sources.length.toLocaleString(interfaceLocale('fa-IR'))})</summary>
-  {readNotice(sourceFailure,loadSources)}{sources.length?sources.map((source,index)=>{
+  {!waitingForReset&&readNotice(sourceFailure,loadSources)}{sources.length?sources.map((source,index)=>{
    const status=text(source.collectorStatus||source.configurationStatus||source.status)||'not_checked';
    const reason=text(source.reason||source.configurationReason||source.lastErrorCode||source.last_error_code||source.note);
    const href=safeLink(source.portalUrl||source.evidenceUrl||source.url);
@@ -297,16 +331,22 @@ export function JobOpportunitiesPanel({person,notify,onOpenSettings,onLinkedInLe
   </select>
  </label>);
  return <section className={'panel opportunity-workspace '+(arash?'arash-opportunities':'amir-opportunities')+(bulkSelected.length&&!bulkOpen?' has-batch-selection':'')} aria-label="فرصت‌های منتشرشده در منابع رسمی و غیررسمی">
-  <div className="section-head" style={{flexWrap:'wrap',gap:12}}><div><span className="eyebrow">{arash?'GP • IMG • RURAL':'SOURCE EVIDENCE • OPPORTUNITY HISTORY'}</span><h3><BriefcaseBusiness size={19}/>{arash?'فرصت‌های کاری آرش':'فرصت‌ها و نوبت‌های انتشار هر مجموعه'}</h3></div><button className="secondary" disabled={checking||busy} onClick={refreshSources}><RefreshCw size={15} className={checking?'spin':''}/>{checking?'در حال بررسی…':'بررسی تازهٔ منابع'}</button></div>
+  <div className="section-head" style={{flexWrap:'wrap',gap:12}}><div><span className="eyebrow">{arash?'GP • IMG • RURAL':'SOURCE EVIDENCE • OPPORTUNITY HISTORY'}</span><h3><BriefcaseBusiness size={19}/>{arash?'فرصت‌های کاری آرش':'فرصت‌ها و نوبت‌های انتشار هر مجموعه'}</h3></div><button className="secondary" disabled={checking||busy||waitingForReset} onClick={refreshSources}><RefreshCw size={15} className={checking?'spin':''}/>{checking?'در حال بررسی…':'بررسی تازهٔ منابع'}</button></div>
   {!arash&&<p className="section-help">ابتدا محدودهٔ جست‌وجو را انتخاب کنید؛ نتایج زیر این بخش نمایش داده می‌شوند. آگهی، پیشنهاد کار قطعی یا تأیید شرایط شما نیست.</p>}
-  <fieldset disabled={bulkBusy} style={{minWidth:0}} className="opportunity-control-panel neon-cyan" aria-label="جست‌وجو و تنظیم نمایش فرصت‌ها">
+  {waitingForReset&&<div className="notice opportunity-read-error opportunity-quota" role="status" data-no-translate="true">
+   <strong>{t('دریافت آگهی‌های تازه موقتاً متوقف است','Listing updates are paused')}</strong>
+   <span>{opportunityReadMessage({type:'budget',retryAt:pauseDeadline,cached:listReady},language==='en')}</span>
+   {onOpenDrafts&&<button type="button" className="secondary" onClick={onOpenDrafts}><FilePenLine size={17}/>{t('ویرایش پیش‌نویس‌ها','Edit drafts')}</button>}
+  </div>}
+  <fieldset disabled={bulkBusy||waitingForReset} style={{minWidth:0}} className="opportunity-control-panel neon-cyan" aria-label="جست‌وجو و تنظیم نمایش فرصت‌ها">
    {!arash&&<h4>جست‌وجو و تنظیم نمایش</h4>}
    {searchControls}
    <div className="opportunity-secondary-controls">{arash&&careerKind}{sortingControl}</div>
    <details className="arash-fold neon-amber"><summary>{arash?'فیلترهای بیشتر':'فیلترهای بیشتر؛ نوع آگهی و منبع'}</summary><div className="arash-fold-body">{arash&&clinicalControls}{trustControls}{opportunityTypes}{arash&&<p className="section-help">جست‌وجو در بانک منابع ثبت‌شده است. ستاره‌ها تناسب با شواهدند، نه احتمال پذیرش. هدف پیگیری: {gpGoalMode==='employment'?'استخدام':'آمادگی PESCI'}.</p>}</div></details>
   </fieldset>
-  {restoredNotice&&<p className="section-help" role="status">{restoredNotice}</p>}{checkNote&&<div className="notice" role="status">{checkNote}</div>}{readNotice(listFailure,load)}
-  <div className="opportunity-results-heading"><h4>نتایج جست‌وجو</h4><p className="muted" role="status">{!noSelection&&(busy&&!listReady?t('در حال دریافت آگهی‌ها…','Loading listings…'):listReady?total.toLocaleString(interfaceLocale('fa-IR'))+' '+(listFailure?t('نتیجه در آخرین دریافت','results from the last refresh'):t('نتیجه با فیلتر فعلی','results for the current filters')):listFailure?t('نتیجه هنوز دریافت نشده است','Results are unavailable'):null)}{!arash&&' · رتبه‌بندی احتمال پذیرش نیست.'}</p></div>
+  {restoredNotice&&<p className="section-help" role="status">{restoredNotice}</p>}{!waitingForReset&&checkNote&&<div className="notice" role="status">{checkNote}</div>}
+  {!waitingForReset&&readNotice(listFailure,load)}
+  <div className="opportunity-results-heading"><h4>نتایج جست‌وجو</h4><p className="muted" role="status">{!noSelection&&(busy&&!listReady?t('در حال دریافت آگهی‌ها…','Loading listings…'):listReady?total.toLocaleString(interfaceLocale('fa-IR'))+' '+(listFailure||waitingForReset?t('نتیجه در آخرین دریافت','results from the last refresh'):t('نتیجه با فیلتر فعلی','results for the current filters')):listFailure?t('نتیجه هنوز دریافت نشده است','Results are unavailable'):null)}{!arash&&' · رتبه‌بندی احتمال پذیرش نیست.'}</p></div>
   <div className="opportunity-bulk-toolbar" aria-label="انتخاب آگهی‌ها برای ارسال دسته‌ای">
    <label className="checkline"><input type="checkbox" aria-label="انتخاب موارد این صفحه برای ارسال دسته‌ای" checked={allVisibleBulk} disabled={bulkBusy||!visibleBulkItems.length} onChange={event=>{setBulkOpen(false);setBulkSelected(event.target.checked?visibleBulkItems:[]);}}/><span>{t('انتخاب این صفحه','Select page')}</span></label>
    <p className="section-help"><strong className="opportunity-selected-count"><bdi dir="ltr">{bulkSelected.length.toLocaleString(interfaceLocale('fa-IR'))}</bdi>{t(' آگهی انتخاب شده',bulkSelected.length===1?' listing selected':' listings selected')}</strong><span className="opportunity-selection-help">{t('هر نوبت تا ۲۰ آگهی؛ انتخاب گیرنده در مرحلهٔ بعد.','Choose up to 20 listings, then select recipients.')}</span></p>
@@ -325,18 +365,18 @@ export function JobOpportunitiesPanel({person,notify,onOpenSettings,onLinkedInLe
   </>}
   {arash&&groups.some(group=>group.id)&&<details className="arash-opportunity-archive"><summary>آگهی‌های قبلی مراکز</summary>{groups.filter(group=>group.id).map(group=><div key={group.id}><button className="text-button" onClick={()=>{closeArashRow();toggleHistory(group.id);}}>{group.name} · {historyOpen===group.id?'بستن':'دیدن سابقه'}</button>{historyOpen===group.id&&(historyBusy===group.id?<p role="status">در حال دریافت…</p>:historyError?<p role="alert">{historyError}</p>:<div className="arash-opportunity-list">{list(history[group.id]).map(item=>renderItem(item,true))}</div>)}</div>)}</details>}
 
-  {total>limit&&<div className="form-actions" style={{marginTop:18}}><button className="secondary" disabled={bulkBusy||busy||page===0} onClick={()=>{closeArashRow();setPage(value=>Math.max(0,value-1));}}><ChevronRight size={15}/>قبلی</button><span className="muted">صفحهٔ {(page+1).toLocaleString(interfaceLocale('fa-IR'))} از {Math.ceil(total/limit).toLocaleString(interfaceLocale('fa-IR'))}</span><button className="secondary" disabled={bulkBusy||busy||(page+1)*limit>=total} onClick={()=>{closeArashRow();setPage(value=>value+1);}}>بعدی<ChevronLeft size={15}/></button></div>}
+  {total>limit&&<div className="form-actions" style={{marginTop:18}}><button className="secondary" disabled={bulkBusy||busy||waitingForReset||page===0} onClick={()=>{closeArashRow();setPage(value=>Math.max(0,value-1));}}><ChevronRight size={15}/>قبلی</button><span className="muted">صفحهٔ {(page+1).toLocaleString(interfaceLocale('fa-IR'))} از {Math.ceil(total/limit).toLocaleString(interfaceLocale('fa-IR'))}</span><button className="secondary" disabled={bulkBusy||busy||waitingForReset||(page+1)*limit>=total} onClick={()=>{closeArashRow();setPage(value=>value+1);}}>بعدی<ChevronLeft size={15}/></button></div>}
   {!arash&&mailOpportunity&&<div id="opportunity-mail-workspace" tabIndex={-1}><OpportunityMail key={person+":"+mailOpportunity.id} person={person} opportunity={mailOpportunity} gpApplication={gpSelection?.opportunityId===mailOpportunity.id?gpSelection.application:null} onClose={()=>setMailOpportunity(null)} notify={notify} onOpenSettings={onOpenSettings}/></div>}
   {!arash&&<div className="opportunity-supporting-panels">
-   <details className="arash-fold neon-cyan"><summary>وضعیت جست‌وجوی خودکار و پوشش منابع</summary><div className="arash-fold-body">{automationStatus}{sourceHealth}{coverageNotice}</div></details>
+   <details className="arash-fold neon-cyan" onToggle={event=>setSourcesOpen(event.currentTarget.open)}><summary>وضعیت جست‌وجوی خودکار و پوشش منابع</summary><div className="arash-fold-body">{automationStatus}{sourceHealth}{coverageNotice}</div></details>
    <details className="arash-fold neon-violet"><summary>متن‌های خوانده‌شده و شواهد تکمیلی</summary><div className="arash-fold-body"><ExtractedEvidence key={person+':'+effectiveCountry} person={person} section={effectiveCountry==='IT'?'study':'jobs'} country={effectiveCountry}/>{effectiveCountry==='IT'&&<UniversityCatalogue key={person} person={person}/>}</div></details>
   </div>}
   {arash&&<div className="arash-job-extras">
    <PeriodicOutreach key={person} person={person} defaultOpen={false} disabled={bulkBusy} onOpen={item=>{if(bulkBusy)return;setBulkOpen(false);setArashRowKey(item.id);setGpSelection(null);setMailOpportunity(null);setGpOpportunity(item);arashPendingFocus.current={id:'arash-row-'+item.id,heading:true};}} onBatch={suggestions=>{if(bulkBusy)return;setBulkSelected(suggestions.slice(0,20));openBulk();}}/>
-   <ClinicBankPanel person={person} ownerId={workspaceOwnerId} onSearch={value=>{if(bulkBusy)return;setQuery(value);setSubmittedQuery(value);setPage(0);closeArashRow();document.querySelector('.opportunity-control-panel')?.scrollIntoView({block:'start'});}}/>
+   <ClinicBankPanel person={person} ownerId={workspaceOwnerId} onSearch={value=>{if(bulkBusy)return;if(waitingForReset){document.querySelector('.opportunity-quota')?.scrollIntoView({block:'center'});return;}setQuery(value);setSubmittedQuery(value);setPage(0);closeArashRow();document.querySelector('.opportunity-control-panel')?.scrollIntoView({block:'start'});}}/>
    <details className="arash-fold neon-cyan"><summary>کاوش بیشتر؛ کلینیک، مناطق rural و شبکه‌ها</summary><div className="arash-fold-body"><GPDiscovery sources={gpSources} notify={notify} onLinkedInLeads={onLinkedInLeads}/></div></details>
    <details className="arash-fold neon-violet"><summary>شواهد و متن‌های تکمیلی</summary><div className="arash-fold-body"><ExtractedEvidence key={person+':'+effectiveCountry} person={person} section="jobs" country="AU"/></div></details>
-   <details className="arash-fold neon-amber"><summary>وضعیت جست‌وجوی خودکار و پوشش منابع</summary><div className="arash-fold-body">{automationStatus}{sourceHealth}{coverageNotice}</div></details>
+   <details className="arash-fold neon-amber" onToggle={event=>setSourcesOpen(event.currentTarget.open)}><summary>وضعیت جست‌وجوی خودکار و پوشش منابع</summary><div className="arash-fold-body">{automationStatus}{sourceHealth}{coverageNotice}</div></details>
   </div>}
  </section>;
 }

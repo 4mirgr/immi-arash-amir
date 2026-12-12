@@ -21,25 +21,30 @@ export async function reconcileScheduledContactCoverage(env,scheduledAt=Date.now
 }
 const jsonData=alias=>`CASE WHEN json_valid(${alias}.data) THEN ${alias}.data ELSE '{}' END`;
 const related=`(EXISTS(SELECT 1 FROM opportunity_editions e WHERE e.url=q.url AND e.country=q.country) OR EXISTS(SELECT 1 FROM public_page_queue parent JOIN opportunity_editions e ON e.url=parent.url AND e.country=parent.country WHERE parent.id=json_extract(${jsonData('q')},'$.parentPageId') AND parent.country=q.country))`;
-const selectionSQL=`WITH missing AS (
- SELECT e.url,min(e.country) AS country,min(e.title) AS title,min(e.source_id) AS source_id,min(e.first_seen_at) AS first_seen_at
- FROM opportunity_editions e WHERE e.country IN ('AU','IT') AND NOT EXISTS(SELECT 1 FROM public_page_queue q WHERE q.url=e.url)
- GROUP BY e.url HAVING min(e.country)=max(e.country)
-), obsolete AS (
- SELECT q.id,q.url,q.country FROM public_page_queue q
- JOIN public_page_enrichment x ON x.page_id=q.id AND x.country=q.country AND x.read_at=q.read_at
- JOIN public_page_content c ON c.page_id=q.id AND c.read_at=q.read_at AND c.status=q.status
- WHERE q.status IN ('read','read_partial') AND q.lease_until<=?
- AND coalesce(json_extract(${jsonData('q')},'$.refreshRequested'),0)<>1
- AND coalesce(json_extract(x.data,'$.extractorVersion'),0)<3 AND ${related}
-), scope_conflicts AS (
- SELECT e.url FROM opportunity_editions e LEFT JOIN public_page_queue q ON q.url=e.url
- WHERE e.country IN ('AU','IT') GROUP BY e.url HAVING min(e.country)<>max(e.country) OR max(CASE WHEN q.country IS NOT NULL AND q.country<>e.country THEN 1 ELSE 0 END)=1
+// Read editions once. Existing same-country matches leave the result before
+// grouping. A queue-country mismatch or inconsistent editions are counted as
+// one conflict per URL, never registered. Materialize only the exceptions so
+// summary and batch selection share the same work. Reject current extractors
+// before looking up queue, content and parent rows.
+const selectionSQL=`WITH missing AS MATERIALIZED (
+ SELECT e.url,min(e.country) AS country,min(e.title) AS title,min(e.source_id) AS source_id,min(e.first_seen_at) AS first_seen_at,
+  (q.country IS NOT NULL OR min(e.country)<>max(e.country)) AS conflict
+ FROM opportunity_editions e LEFT JOIN public_page_queue q ON q.url=e.url
+ WHERE e.country IN ('AU','IT') AND (q.country IS NULL OR q.country<>e.country)
+ GROUP BY e.url
+), obsolete AS MATERIALIZED (
+ SELECT q.id,q.url,q.country FROM public_page_enrichment x
+ CROSS JOIN public_page_queue q ON q.id=x.page_id AND q.country=x.country AND q.read_at=x.read_at
+ CROSS JOIN public_page_content c ON c.page_id=q.id AND c.read_at=q.read_at AND c.status=q.status
+ WHERE coalesce(json_extract(x.data,'$.extractorVersion'),0)<3
+ AND q.status IN ('read','read_partial') AND q.lease_until<=?
+ AND coalesce(json_extract(${jsonData('q')},'$.refreshRequested'),0)<>1 AND ${related}
 )
 SELECT 'summary' AS kind,NULL AS id,NULL AS url,NULL AS country,NULL AS title,NULL AS source_id,
- (SELECT count(*) FROM missing) AS missing_before,(SELECT count(*) FROM obsolete) AS obsolete_before,(SELECT count(*) FROM scope_conflicts) AS scope_conflicts,
- (SELECT count(*) FROM missing WHERE length(url)>4000) AS oversized_targets
-UNION ALL SELECT 'missing',NULL,url,country,title,source_id,NULL,NULL,NULL,NULL FROM (SELECT * FROM missing WHERE length(url)<=4000 ORDER BY first_seen_at,url LIMIT ${CONTACT_COVERAGE_LIMIT})
+ count(*) FILTER(WHERE NOT conflict) AS missing_before,(SELECT count(*) FROM obsolete) AS obsolete_before,
+ count(*) FILTER(WHERE conflict) AS scope_conflicts,count(*) FILTER(WHERE NOT conflict AND length(url)>4000) AS oversized_targets
+ FROM missing
+UNION ALL SELECT 'missing',NULL,url,country,title,source_id,NULL,NULL,NULL,NULL FROM (SELECT * FROM missing WHERE NOT conflict AND length(url)<=4000 ORDER BY first_seen_at,url LIMIT ${CONTACT_COVERAGE_LIMIT})
 UNION ALL SELECT 'obsolete',id,url,country,NULL,NULL,NULL,NULL,NULL,NULL FROM (SELECT * FROM obsolete ORDER BY CASE WHEN country='AU' THEN 0 ELSE 1 END,url LIMIT ${CONTACT_COVERAGE_LIMIT})`;
 
 function publicTarget(value){
