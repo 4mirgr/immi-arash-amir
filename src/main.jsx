@@ -4,6 +4,7 @@ import {googleAccountLabel} from './google-account-labels.mjs';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  CalendarClock as MailClock,
   LayoutDashboard,
   Linkedin,
   Search,
@@ -65,6 +66,7 @@ import {MobileWorkspaceNavigation} from "./mobile-workspace-nav";
 import "./neon-notifications.css";
 
 function deferredPanel(load,name){const Component=React.lazy(()=>load().then(module=>({default:module[name]})));return function DeferredPanel(props){return <React.Suspense fallback={<section className="panel" role="status">در حال آماده‌سازی این بخش…</section>}><Component {...props}/></React.Suspense>;};}
+const MailLibrary=deferredPanel(()=>import("./mail-library"),"MailLibrary");
 const AutomationHub=deferredPanel(()=>import("./automation-hub"),"AutomationHub");
 const LinkedInWorkspace=deferredPanel(()=>import("./linkedin-workspace"),"LinkedInWorkspace");
 const PesciPractice=deferredPanel(()=>import("./pesci-practice"),"PesciPractice");
@@ -77,6 +79,7 @@ const nav = [
   ["overview", "نمای کلی", LayoutDashboard],
   ["opportunities", "رصد فرصت‌ها", Search],
   ["mail", "مرکز مکاتبات", Mail],
+  ["outbox", "پیش‌نویس‌ها و زمان‌بندی", MailClock],
   ["cv", "توسعه رزومه", FileText],
   ["pesci", "آکادمی PESCI", GraduationCap],
   ["linkedin", "لینکدین و شبکه‌سازی", Linkedin],
@@ -168,6 +171,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
     [policy, setPolicy] = useState("auto_after_connection"),
     [loading, setLoading] = useState(false),
     [page, setPage] = useState(1);
+  const [restoredDraft,setRestoredDraft]=useState(null);
   const [automationTab,setAutomationTab]=useState("operations");
   const [loadProblem,setLoadProblem]=useState(null);
   const [policySaving,setPolicySaving]=useState(false);
@@ -300,7 +304,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
     setReplyContext(null);
     setFollowUpContext(null);
     setSubject("Expression of interest — Medical Practitioner");
-    setDrafts([]);
+    setRestoredDraft(null);setDrafts([]);
     let active = true;
     api("drafts?profile=" + person)
       .then((d) => {
@@ -365,6 +369,17 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
     notify(
       "اطلاعات ثبت‌شدهٔ پروفایل دانلود شد؛ خروجی CV نهایی نیازمند بازبینی است",
     );
+  }
+  function restoreDraft(d){
+    if(d.profileId!==person)return;
+    setRestoredDraft(d);
+    setSelected(d.replyContext||d.followUpContext?[]:(d.clinicIds||[]).filter(id=>clinics.some(clinic=>clinic.id===id)));
+    setComposeMailbox(d.mailbox==='secondary'?'secondary':'primary');
+    if(d.mailbox==='secondary')secondaryGoogleConnection.refresh();
+    setReplyContext(d.replyContext||null);setFollowUpContext(d.followUpContext||null);
+    setSubject(d.subject||'');setBody(d.body||'');
+    setTab("mail");
+    requestAnimationFrame(()=>document.getElementById('subject')?.scrollIntoView({block:'center'}));
   }
   async function saveDraft() {
     if (!subject.trim() || !body.trim()) {
@@ -541,7 +556,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
                 )}
               </h1>
               <p>
-                {({overview:"مسیر کاری یا تحصیلی خودتان را انتخاب کنید و قدم بعدی را پیش ببرید.",opportunities:"آگهی‌ها را فیلتر کنید؛ شرایط، اطلاعات تماس و روش درخواست هر مورد را ببینید.",mail:"ایمیل‌های مرتبط را بخوانید و با قالب و رزومهٔ خودتان پاسخ یا درخواست آماده کنید.",cv:"اطلاعات رزومه را مرور کنید، نسخه ذخیره کنید و فایل مناسب درخواست را بگیرید.",roadmap:"شرایط مسیر را با پروندهٔ خودتان مقایسه کنید و کارهای لازم را مشخص کنید.",funding:"بورس‌های پژوهشی استرالیا و مدارک لازم را بررسی کنید؛ برنامهٔ آمادگی شما خصوصی است.",team:"فقط کارهایی که آگاهانه منتشر می‌کنید مشترک هستند؛ حساب‌های شخصی جدا می‌مانند.",study:"فرصت‌های تحصیلی و پژوهشی را با شرایط پذیرش، مهلت و کمک‌هزینه بررسی کنید.",development:"دوره‌ها و رویدادهایی را پیدا کنید که به هدف حرفه‌ای شما کمک می‌کنند.",linkedin:"پروفایل، متن پست‌ها و ارتباطات هدف را مدیریت کنید؛ نوع دسترسی هر بخش مشخص است.",pesci:"کیس بالینی انتخاب کنید و ارائهٔ انگلیسی و خودبازبینی را تمرین کنید.",sources:"ببینید آگهی‌ها و راهنمای مسیر از کدام منابع آمده‌اند و آخرین بررسی چه بوده است.",automation:"وضعیت سرویس‌ها، اعلان تلگرام و ابزارهای کمکی همین حساب را مدیریت کنید.",settings:"حساب‌ها را متصل کنید و قالب‌های ایمیل، رزومهٔ پیش‌فرض و برنامه‌هایتان را تنظیم کنید."})[tab]}
+                {({outbox:t("پیش‌نویس را ویرایش کنید، زمان ارسال را تغییر دهید یا ارسال را لغو کنید.","Edit a draft, change the send time or cancel a scheduled email."),overview:"مسیر کاری یا تحصیلی خودتان را انتخاب کنید و قدم بعدی را پیش ببرید.",opportunities:"آگهی‌ها را فیلتر کنید؛ شرایط، اطلاعات تماس و روش درخواست هر مورد را ببینید.",mail:"ایمیل‌های مرتبط را بخوانید و با قالب و رزومهٔ خودتان پاسخ یا درخواست آماده کنید.",cv:"اطلاعات رزومه را مرور کنید، نسخه ذخیره کنید و فایل مناسب درخواست را بگیرید.",roadmap:"شرایط مسیر را با پروندهٔ خودتان مقایسه کنید و کارهای لازم را مشخص کنید.",funding:"بورس‌های پژوهشی استرالیا و مدارک لازم را بررسی کنید؛ برنامهٔ آمادگی شما خصوصی است.",team:"فقط کارهایی که آگاهانه منتشر می‌کنید مشترک هستند؛ حساب‌های شخصی جدا می‌مانند.",study:"فرصت‌های تحصیلی و پژوهشی را با شرایط پذیرش، مهلت و کمک‌هزینه بررسی کنید.",development:"دوره‌ها و رویدادهایی را پیدا کنید که به هدف حرفه‌ای شما کمک می‌کنند.",linkedin:"پروفایل، متن پست‌ها و ارتباطات هدف را مدیریت کنید؛ نوع دسترسی هر بخش مشخص است.",pesci:"کیس بالینی انتخاب کنید و ارائهٔ انگلیسی و خودبازبینی را تمرین کنید.",sources:"ببینید آگهی‌ها و راهنمای مسیر از کدام منابع آمده‌اند و آخرین بررسی چه بوده است.",automation:"وضعیت سرویس‌ها، اعلان تلگرام و ابزارهای کمکی همین حساب را مدیریت کنید.",settings:"حساب‌ها را متصل کنید و قالب‌های ایمیل، رزومهٔ پیش‌فرض و برنامه‌هایتان را تنظیم کنید."})[tab]}
               </p>
             </div>
             <button className="secondary" onClick={refresh}>
@@ -775,9 +790,10 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
               )}
             </section></WorkspaceFold>
           )}
+          {tab === "outbox" && <MailLibrary clinics={clinics} key={String(workspaceOwnerId)+person} person={person} accounts={{primary:googleConnection.state,secondary:secondaryGoogleConnection.state}} onDrafts={setDrafts} onCompose={restoreDraft}/>}
           {tab === "mail" && (
             <>{arash&&<MailOpportunities person={person} ownerId={workspaceOwnerId} connection={googleConnection} secondaryConnection={secondaryGoogleConnection} cloud={cloud} focus={mailOpportunityFocus} startWithLinkedInLeads={linkedInMailShortcut} onSettings={()=>setTab("settings")} notify={notify} onUnreadCount={reportMailUnread}/>}{!arash&&mailOpportunityFocus.id&&<p className="notice">{interfaceLanguage==='en'?'This private opportunity link is unavailable in this workspace. Sign in to its owner’s account.':'این پیوند خصوصی در این فضای کاری در دسترس نیست. با حساب مالک آن وارد شوید.'}</p>}<ClinicCorrespondence person={person} ownerId={workspaceOwnerId} connection={googleConnection} secondaryConnection={secondaryGoogleConnection} cloud={cloud} onSettings={()=>setTab("settings")} notify={notify} onReply={message=>{
-              setSelected([]);setFollowUpContext(null);
+              setRestoredDraft(null);setSelected([]);setFollowUpContext(null);
               const mailbox=message.mailbox === "secondary" ? "secondary" : "primary";
               setComposeMailbox(mailbox);if(mailbox === "secondary")secondaryGoogleConnection.refresh();
               setReplyContext({messageId:message.id,threadId:message.threadId,to:message.replyTo||message.from||"",mailbox});
@@ -785,7 +801,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
               setBody("\n\n"+(message.plainBody||message.body||message.snippet||"").split("\n").map(line=>"> "+line).join("\n"));
               requestAnimationFrame(()=>document.getElementById("body")?.focus());
             }} onPrepare={draft=>{
-              setSelected([]);setComposeMailbox(draft.mailbox);if(draft.mailbox === "secondary")secondaryGoogleConnection.refresh();
+              setRestoredDraft(null);setSelected([]);setComposeMailbox(draft.mailbox);if(draft.mailbox === "secondary")secondaryGoogleConnection.refresh();
               setReplyContext(draft.replyContext||null);setFollowUpContext(draft.followUpContext||null);setSubject(draft.subject||"");setBody(draft.body||"");
               requestAnimationFrame(()=>document.getElementById("body")?.focus());
             }}/><div className="two-col compose-grid">
@@ -794,7 +810,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
                   <h3>پیش‌نویس مکاتبه</h3>
                   <span className="tag">{mailConnection.state.connected ? "Gmail همین حساب متصل است" : "Gmail متصل نیست"}</span>
                 </div>
-                {<label>صندوق فرستندهٔ همین پیش‌نویس<select value={composeMailbox} onChange={e=>{setComposeMailbox(e.target.value);setReplyContext(null);setFollowUpContext(null);if(e.target.value==='secondary')secondaryGoogleConnection.refresh();}}><option value="primary">{googleAccountLabel(person,'primary',googleConnection.state.email)}</option><option value="secondary">{googleAccountLabel(person,'secondary',secondaryGoogleConnection.state.email)}</option></select></label>}
+                {<label>صندوق فرستندهٔ همین پیش‌نویس<select value={composeMailbox} onChange={e=>{setRestoredDraft(null);setComposeMailbox(e.target.value);setReplyContext(null);setFollowUpContext(null);if(e.target.value==='secondary')secondaryGoogleConnection.refresh();}}><option value="primary">{googleAccountLabel(person,'primary',googleConnection.state.email)}</option><option value="secondary">{googleAccountLabel(person,'secondary',secondaryGoogleConnection.state.email)}</option></select></label>}
                 {replyContext && <div className="notice">پاسخ به پیام همین صندوق: <span dir="ltr">{replyContext.to}</span><button className="text-button" onClick={()=>setReplyContext(null)}>حذف زمینهٔ پاسخ</button><small>این مرحله فقط متن پیش‌نویس را آماده می‌کند؛ ارسال هنوز انجام نمی‌شود.</small></div>}
                 {followUpContext && <div className="notice"><span>{interfaceLocale('fa-IR').startsWith('en')?'Follow-up in this mailbox: ':'پیگیری نامهٔ همین صندوق: '}</span><bdi>{followUpContext.to}</bdi><button type="button" className="text-button" onClick={()=>setFollowUpContext(null)}>{interfaceLocale('fa-IR').startsWith('en')?'Remove follow-up context':'حذف زمینهٔ پیگیری'}</button><small>{interfaceLocale('fa-IR').startsWith('en')?'Gmail is checked again before this follow-up is prepared and sent. Review the text and recipient first.':'پیش از آماده‌سازی و ارسال، آخرین وضعیت پاسخ در Gmail دوباره بررسی می‌شود. متن و گیرنده را بازبینی کنید.'}</small></div>}
                 <label>مخاطبان انتخاب‌شده</label>
@@ -845,9 +861,9 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
                   placeholder="Write your message…"
                 />
                 <div className="form-actions">
-                  <button className="primary" onClick={saveDraft}>
+                  {cloud?<button type="button" className="secondary" onClick={()=>setTab("outbox")}><MailClock size={16}/>{t("پیش‌نویس‌ها و زمان‌بندی","Drafts & scheduled")}</button>:<button className="primary" onClick={saveDraft}>
                     <FileText size={16} /> ذخیرهٔ پیش‌نویس
-                  </button>
+                  </button>}
                   <button
                     className="secondary"
                     onClick={() => {
@@ -862,7 +878,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
                   پیوست و ارسال واقعی، پس از راه‌اندازی OAuth و انتخاب CV
                   تأییدشده فعال می‌شود.
                 </p>
-                <GoogleSendPanel person={person} selected={selected} subject={subject} body={body} connection={mailConnection} mailbox={composeMailbox} replyContext={replyContext} followUpContext={followUpContext} notify={notify} onOpenSettings={()=>setTab("settings")}/>
+                <GoogleSendPanel restoredDraft={restoredDraft} restoredCvId={restoredDraft?restoredDraft.cvVersionId||null:undefined} person={person} selected={selected} subject={subject} body={body} connection={mailConnection} mailbox={composeMailbox} replyContext={replyContext} followUpContext={followUpContext} notify={notify} onOpenSettings={()=>setTab("settings")}/>
                 <Presets
                   person={person}
                   subject={subject}
@@ -876,14 +892,14 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
               </section>
               <section className="panel">
                 <GoogleInbox person={person} connection={googleConnection} onSettings={()=>setTab("settings")} notify={notify} onReply={message=>{
-                  setSelected([]);setFollowUpContext(null);
+                  setRestoredDraft(null);setSelected([]);setFollowUpContext(null);
                   const mailbox=message.mailbox === "secondary" ? "secondary" : "primary";
                   setComposeMailbox(mailbox);if(mailbox === "secondary")secondaryGoogleConnection.refresh();
                   setReplyContext({messageId:message.id,threadId:message.threadId,to:message.from||"",mailbox});
                   setSubject(/^re:/i.test(message.subject||"")?message.subject:"Re: "+(message.subject||""));
                   setBody("\n\n"+(message.plainBody||message.body||message.snippet||"").split("\n").map(line=>"> "+line).join("\n"));
                 }}/>
-                <h3>پیش‌نویس‌های این پروفایل</h3>
+                {cloud?<button type="button" className="secondary" onClick={()=>setTab("outbox")}><MailClock size={17}/>{t("پیش‌نویس‌ها و زمان‌بندی","Drafts & scheduled")}</button>:<><h3>پیش‌نویس‌های این پروفایل</h3>
                 {drafts.map((d, i) => (
                   <div className="agent-row" key={i}>
                     <FileText size={16} />
@@ -896,7 +912,7 @@ export default function App({ cloud = false, initialPerson = "arash", workspaceO
                       document.getElementById('subject')?.scrollIntoView({behavior:'smooth',block:'center'});
                     }}>{interfaceLocale('fa-IR').startsWith('en')?'Open draft':'بازکردن پیش‌نویس'}</button>
                   </div>
-                ))}
+                ))}</>}
               </section>
             </div></>
           )}

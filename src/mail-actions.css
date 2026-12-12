@@ -1,0 +1,18 @@
+.mail-save-control{display:inline-flex;align-items:center;flex-wrap:wrap;gap:.4rem;min-width:0;max-width:100%}
+.mail-save-control small{color:var(--accent);font-weight:500;line-height:1.6;overflow-wrap:anywhere}
+.mail-save-control small[role=alert]{color:var(--dompet-ink);background:var(--dompet-soft);padding:.4rem;border:1px solid #dba42f;border-radius:.6rem}
+.app button.mail-save-button,.app button.mail-schedule-button{display:inline-flex;align-items:center;justify-content:center;gap:.4rem;max-width:100%;white-space:normal;min-width:0;min-height:42px;overflow-wrap:anywhere;padding:.65rem .9rem}
+.app button.mail-schedule-button{border-color:color-mix(in srgb,var(--accent) 60%,var(--line));color:var(--accent)}
+dialog.mail-time-dialog{width:min(31rem,96vw);min-width:0;max-height:94dvh;overflow:auto;margin:auto;padding:1rem;box-sizing:border-box;overscroll-behavior:contain;border:1px solid var(--accent);border-radius:1.2rem;color:var(--dompet-ink);background:var(--panel);font:inherit;box-shadow:0 1.5rem 6rem #0006;text-align:start}
+dialog.mail-time-dialog:not([open]){display:none!important}
+dialog.mail-time-dialog::backdrop{background:#020c1acd;backdrop-filter:blur(4px)}
+.mail-time-heading,.mail-time-quick{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+.mail-time-heading{justify-content:space-between}
+.mail-time-heading h3{margin:0}
+.mail-time-summary{overflow-wrap:anywhere;line-height:1.8;margin-top:.6rem}
+.mail-time-fields{min-inline-size:0;margin:0;padding:0;border:0}
+.mail-time-dialog .mail-time-fields button{padding:.46rem;max-width:100%;width:auto;min-width:0;white-space:normal}
+.mail-time-dialog .mail-time-fields input,.mail-time-dialog .mail-time-fields select{max-width:100%;min-width:0}
+.mail-time-dialog .mail-time-confirm{width:100%;position:sticky;bottom:0;z-index:1}
+.mail-time-dialog .mail-time-fields strong{overflow-wrap:anywhere}
+@media(max-width:460px){dialog.mail-time-dialog{padding:.65rem}.mail-time-dialog .mail-time-fields section{padding:.45rem!important}.mail-time-dialog .mail-time-fields button{font-size:.82rem}.mail-time-dialog .mail-time-fields button[aria-pressed]{line-height:1.25}}

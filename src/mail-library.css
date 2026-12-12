@@ -1,0 +1,21 @@
+.app .mail-library{display:grid;gap:1rem;grid-template-columns:minmax(0,1fr);align-content:start}
+.mail-library :is(.library-tabs,.library-actions,.library-row,.library-filter){display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
+.mail-library .library-tabs button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--panel))}
+.library-tabs b{border-radius:1rem;padding-inline:.47rem;background:var(--dompet-input);font-size:.85em}
+.library-tabs button:last-of-type{margin-inline-start:auto}
+.library-filter label{flex:1 1 14rem;display:flex;align-items:center;gap:.5rem;min-width:0}
+.library-filter label input{margin:0;min-width:0}
+.library-filter select{flex:0 1 15rem;min-width:0;margin:0}
+.library-card,.library-edit{padding:1rem;border:1px solid var(--line);border-inline-start:3px solid var(--accent);border-radius:1rem;background:var(--dompet-input);display:grid;grid-template-columns:minmax(0,1fr);gap:.65rem;line-height:1.7;overflow-wrap:anywhere}
+.library-card:has(.library-time){border-inline-start-color:#d9ab48}
+.library-title{flex:1 1 17rem;min-width:0}
+.library-card small,.library-card .section-help{color:var(--muted);font-size:.85rem}
+.library-card details summary{cursor:pointer;color:var(--accent);display:inline-flex;gap:.35rem;align-items:center}
+.library-card details[open] svg{transform:rotate(180deg)}
+.library-card pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;text-align:start;max-height:20rem;overflow:auto;background:var(--panel);padding:.8rem;border-radius:.75rem}
+.library-time{display:inline-flex;gap:.38rem;align-items:center;border:1px solid #d9ab4870;border-radius:.65rem;padding:.3rem .55rem;font-size:.85rem}
+.app .library-delete{color:#ff929a;display:inline-flex;align-items:center;gap:.3rem;min-height:42px;margin-inline-start:auto}
+:root[data-theme="light"] .app .library-delete{color:#ad1633}
+.library-edit :is(input,textarea){text-align:start;width:100%}
+.library-empty{color:var(--muted);text-align:center;padding:2rem}
+@media(max-width:640px){.app .mail-library{padding:.65rem}.app .library-card,.app .library-edit{padding:.75rem}.app .mail-library button{max-width:100%;white-space:normal;overflow-wrap:anywhere}.library-actions>button,.library-tabs button[aria-pressed]{flex:1 1 8rem}.library-actions .library-delete{justify-content:center}.library-tabs button:last-of-type{margin:0}.library-filter select{flex:1 1 100%}}

@@ -1,5 +1,6 @@
 // English interface copy for authentication, workspace, Google, CV and template tools.
 export const EN_CORE = Object.freeze({
+  "پیش‌نویس‌ها و زمان‌بندی": "Drafts & scheduled",
   "در حال آماده‌سازی این بخش…": "Preparing this section…",
   "نمای کلی": "Overview",
   "رصد فرصت‌ها": "Opportunity search",

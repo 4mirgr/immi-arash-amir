@@ -29,3 +29,6 @@
  .send-action-stack .opportunity-batch-launcher[role=region]>.opportunity-selected-count{text-align:start;font-size:.76rem}
  .send-action-stack .opportunity-batch-launcher[role=region]>.primary{font-size:.83rem;padding:9px 12px}
 }
+
+.bulk-mail-delivery-actions{display:flex;flex-wrap:wrap;align-items:flex-start;gap:.6rem;margin-block:.75rem}
+@media(max-width:540px){.bulk-mail-delivery-actions>button,.bulk-mail-delivery-actions>.mail-save-control,.bulk-mail-delivery-actions .mail-save-button{width:100%;min-width:0}}

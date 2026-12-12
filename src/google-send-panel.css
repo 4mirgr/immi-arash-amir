@@ -1,0 +1,9 @@
+.composer-dock-group{display:grid;gap:.4rem;min-width:0}
+.composer-mail-shortcuts{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:.5rem;min-width:0}
+.composer-mail-shortcuts>button,.composer-mail-shortcuts>.mail-save-control{min-width:0;max-width:100%}
+.send-action-stack .composer-mail-shortcuts{padding:.4rem .6rem;background:var(--panel,#101e30);border:1px solid var(--border,#385371);border-radius:12px}
+@media(max-width:640px){
+ .composer-mail-shortcuts>.mail-save-control,.composer-mail-shortcuts>button{flex:1 1 44%}
+ .composer-mail-shortcuts button{font-size:.8rem;padding:.45rem .6rem;white-space:normal;line-height:1.4;min-height:42px}
+ .composer-mail-shortcuts .mail-save-button{width:100%}
+}

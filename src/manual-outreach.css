@@ -30,3 +30,12 @@
 :root[data-theme=light] .manual-outreach-dialog :is(.manual-outreach-heading,.manual-outreach-footer,details,.manual-outreach-results>div){background:#f9fcff}
 :root[data-theme=light] .manual-outreach-compose{background:#e8f4fa;border-color:#7893aa}
 @media(max-width:570px){.manual-outreach-dialog{padding:0 11px}.manual-outreach-grid{grid-template-columns:minmax(0,1fr);gap:0}.manual-outreach-compose{padding:10px}.manual-outreach-footer button{width:100%}.manual-outreach-results>div{grid-template-columns:minmax(0,1fr)}}
+.manual-outreach-footer{flex-wrap:wrap;gap:8px}
+.manual-outreach-footer>small{flex-basis:100%}
+.manual-outreach-results [data-status=scheduled]{color:var(--accent,#66e6d6)}
+@media(max-width:570px){
+ .manual-outreach-footer>*{flex:1 1 42%;min-width:0}
+ .manual-outreach-footer>.primary{flex-basis:100%}
+ .manual-outreach-footer button{font-size:.83rem;white-space:normal;padding:.5rem}
+ .manual-outreach-preview{scroll-margin-bottom:145px}
+}

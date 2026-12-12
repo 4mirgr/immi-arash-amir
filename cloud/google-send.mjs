@@ -23,8 +23,79 @@ const lines=value=>value.match(/.{1,76}/g)?.join('\r\n')||'';
 async function hash(value){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(value))),v=>v.toString(16).padStart(2,'0')).join('');}
 async function digestBytes(value){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',value)),v=>v.toString(16).padStart(2,'0')).join('');}
 async function queueKey(env){try{const raw=Uint8Array.from(atob(env.GOOGLE_TOKEN_KEY),c=>c.charCodeAt(0));if(raw.length!==32)throw Error();return await crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},false,['encrypt','decrypt']);}catch{throw new SendError(503,'queue_encryption_not_configured');}}
-async function protectDriveMime(env,owner,raw,application=false){const iv=crypto.getRandomValues(new Uint8Array(12)),kind=application?'application':'drive',cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encoder.encode(kind+'-mime:'+owner)},await queueKey(env),encoder.encode(raw));return kind+'-v1.'+b64(iv)+'.'+b64(new Uint8Array(cipher));}
-async function readQueuedMime(env,owner,value,application=false){if(application&&!value.startsWith('application-v1.'))throw new SendError(409,'attachment_integrity_failed');if(!value.startsWith('drive-v1.')&&!value.startsWith('application-v1.'))return value;const parts=value.split('.');if(parts.length!==3)throw new SendError(409,'attachment_integrity_failed');try{const iv=Uint8Array.from(atob(parts[1]),c=>c.charCodeAt(0)),cipher=Uint8Array.from(atob(parts[2]),c=>c.charCodeAt(0));if(iv.length!==12)throw Error();return new TextDecoder('utf-8',{fatal:true}).decode(await crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:encoder.encode((parts[0]==='application-v1'?'application':'drive')+'-mime:'+owner)},await queueKey(env),cipher));}catch{throw new SendError(409,'attachment_integrity_failed');}}
+// Only retain editable text with an encrypted, scheduled application. It is
+// part of the authenticated payload but never part of the submitted MIME.
+// Older queue readers reject the additional segment instead of sending it.
+const editableMarker='.editable-v1';
+const publicMarker='.public-v1';
+async function protectDriveMime(env,owner,raw,application=false,documents=null){
+ const iv=crypto.getRandomValues(new Uint8Array(12)),kind=application?'application':'drive';
+ const marker=application&&documents?editableMarker:'';
+ const payload=encoder.encode(marker?raw+'\0'+JSON.stringify(documents):raw);
+ if(payload.byteLength>1475000)throw new SendError(413,'mail_too_large');
+ const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encoder.encode(kind+marker+'-mime:'+owner)},await queueKey(env),payload);
+ return kind+'-v1.'+b64(iv)+'.'+b64(new Uint8Array(cipher))+marker;
+}
+async function readQueuedEnvelope(env,owner,value,application=false){
+ // Public source queues are reserved for their own scheduler even before
+ // mail_automation_jobs is linked. This marker never goes to Gmail.
+ if(value.endsWith(publicMarker))value=value.slice(0,-publicMarker.length);
+ if(application&&!value.startsWith('application-v1.'))throw new SendError(409,'attachment_integrity_failed');
+ if(!value.startsWith('drive-v1.')&&!value.startsWith('application-v1.'))return {raw:value};
+ const marker=value.endsWith(editableMarker)?editableMarker:'';
+ const parts=(marker?value.slice(0,-marker.length):value).split('.');
+ if(parts.length!==3)throw new SendError(409,'attachment_integrity_failed');
+ try{
+  const iv=Uint8Array.from(atob(parts[1]),c=>c.charCodeAt(0)),cipher=Uint8Array.from(atob(parts[2]),c=>c.charCodeAt(0));
+  if(iv.length!==12)throw Error();
+  const kind=parts[0]==='application-v1'?'application':'drive';
+  const data=await crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:encoder.encode(kind+marker+'-mime:'+owner)},await queueKey(env),cipher);
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(data);
+  if(!marker)return {raw:text};
+  const end=text.indexOf('\0');
+  if(!application||end<1)throw Error();
+  const {practiceName,coverLetter}=JSON.parse(text.slice(end+1));
+  if(!validText(practiceName,200)||!validText(coverLetter,50000))throw Error();
+  return {raw:text.slice(0,end),documents:{practiceName,coverLetter}};
+ }catch{throw new SendError(409,'attachment_integrity_failed');}
+}
+export async function queuedApplicationText(env,row){
+ if(!row?.owner_id||!row.raw_mime?.endsWith(editableMarker)||!queuedApplicationAttachments(row.attachment_name))return null;
+ return (await readQueuedEnvelope(env,row.owner_id,row.raw_mime,true)).documents||null;
+}
+// Read only the two MIME shapes emitted below. Attachments, encoded envelopes,
+// and routing headers never become editable text on a scheduler response.
+async function queuedMimeParts(env,row){
+ if(!row?.owner_id||typeof row.raw_mime!=='string'||!row.raw_mime)return null;
+ const {raw}=await readQueuedEnvelope(env,row.owner_id,row.raw_mime,Boolean(queuedApplicationAttachments(row.attachment_name)));
+ const split=raw.indexOf('\r\n\r\n');
+ if(split<0||split>8192)return null;
+ return {headers:raw.slice(0,split),content:raw.slice(split+4)};
+}
+export async function queuedPlainText(env,row){
+ const parts=await queuedMimeParts(env,row);
+ if(!parts)return null;
+ const header='Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64';
+ const boundary=parts.headers.match(/\r\nContent-Type: multipart\/mixed; boundary="(immi_[0-9a-f]{32})"$/i)?.[1];
+ let encoded=parts.content;
+ if(boundary){
+  const first='--'+boundary+'\r\n'+header+'\r\n\r\n';
+  const end=encoded.indexOf('\r\n--'+boundary+'\r\n',first.length);
+  if(!encoded.startsWith(first)||end<0)return null;
+  encoded=encoded.slice(first.length,end);
+ }else if(!parts.headers.endsWith('\r\n'+header))return null;
+ if(!encoded||encoded.length>220000||/[^a-z0-9+/=\r\n]/i.test(encoded))return null;
+ try{
+  const value=new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)));
+  return validText(value,50000)?value:null;
+ }catch{return null;}
+}
+export async function queuedReplyMessageId(env,row){
+ if(!row?.reply_thread_id)return null;
+ const parts=await queuedMimeParts(env,row);
+ const id=parts?.headers.match(/\r\nIn-Reply-To: (<[^<>@\s\x00-\x1f\x7f]+@[^<>@\s\x00-\x1f\x7f]+>)\r\nReferences: \1\r\n/)?.[1];
+ return id&&id.length<=998?id:null;
+}
 async function driveBytes(response,max){if(Number(response.headers.get('content-length')||0)>max)throw new SendError(413,'drive_attachment_too_large');if(!response.body)throw new SendError(502,'drive_attachment_invalid_response');const reader=response.body.getReader(),chunks=[];let length=0;for(;;){const {value,done}=await reader.read();if(done)break;length+=value.length;if(length>max){await reader.cancel();throw new SendError(413,'drive_attachment_too_large');}chunks.push(value);}const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}return bytes;}
 async function driveResponse(fetcher,url,account){let response;try{response=await fetcher(url,{headers:{Authorization:'Bearer '+account.accessToken},redirect:'manual',signal:AbortSignal.timeout(15000)});}catch{throw new SendError(502,'drive_attachment_unavailable');}if(response.redirected||response.status>=300&&response.status<400){await response.body?.cancel();throw new SendError(502,'drive_attachment_redirect_rejected');}if(response.status===404)throw new SendError(404,'drive_attachment_not_found');if(response.status===401||response.status===403)throw new SendError(403,'drive_attachment_permission_required');if(!response.ok)throw new SendError(502,'drive_attachment_unavailable');return response;}
 async function driveAttachment(env,context,payload,account,fetcher){
@@ -70,7 +141,7 @@ async function dispatchScheduleGuard(env,context,rows){
   const active=await all(db,"SELECT * FROM mail_scheduled_approvals WHERE queue_id=? AND status IN ('approved','sending') LIMIT 2",row.id);
   if(!trusted){if(active.length||scheduledOnly(row))throw new SendError(409,'scheduled_queue_requires_scheduler');continue;}
   const approval=active.length===1?active[0]:null,owner=rootOwner(context),mailbox=context.userId===owner?'primary':context.userId===owner+':secondary'?'secondary':null,at=Date.now();
-  if(!approval||approval.id!==context.scheduledApprovalId||approval.owner_id!==owner||approval.profile_id!==context.profileId||approval.mailbox!==mailbox||context.mailbox!==mailbox||approval.status!=='sending'||approval.send_after>at||approval.expires_at<=at||approval.google_subject!==row.google_subject||approval.sender!==row.google_email||approval.recipient!==row.recipient||approval.cv_version_id!==row.cv_version_id||approval.consent_version!=='frozen_mail_v1')throw new SendError(409,'scheduled_dispatch_not_authorized');
+  if(!approval||approval.id!==context.scheduledApprovalId||approval.owner_id!==owner||approval.profile_id!==context.profileId||approval.mailbox!==mailbox||context.mailbox!==mailbox||approval.status!=='sending'||approval.send_after>at||approval.expires_at<=at||approval.google_subject!==row.google_subject||approval.sender!==row.google_email||approval.recipient!==row.recipient||approval.cv_version_id!==(row.cv_version_id??'')||approval.consent_version!=='frozen_mail_v1')throw new SendError(409,'scheduled_dispatch_not_authorized');
  }
  return true;
 }
@@ -198,7 +269,7 @@ async function prepare(env,context,payload,fetcher){
       const prior=await stmt(db,"SELECT status,attempted_at,created_at,gmail_message_id FROM google_send_queue WHERE owner_id IN (?,?) AND recipient=? AND (json_extract(mail_opportunity_context,'$.applicationKey')=? OR json_extract(mail_opportunity_context,'$.id')=?) AND status IN ('queued','sending','sent','delivery_unknown') ORDER BY created_at DESC LIMIT 1",rootOwner(context),rootOwner(context)+':secondary',email,await hash(mailOpportunity.applicationKey),mailOpportunity.id).first();
       if(prior){const receipt=priorContact(prior);throw Object.assign(new SendError(409,mailOpportunityPriorContactCode(receipt)),{priorContact:receipt});}
     }
-    recipients.set(email,{id,email,subject,fingerprint,raw,existing,cvVersionId:payload.cvVersionId||null,attachmentName:attachments?JSON.stringify(attachments.map(({bytes,...meta})=>meta)):attachment?.name||null,replyThreadId:reply?.threadId||null,followUpContext:followingUp?JSON.stringify({messageId:reply.messageId,threadId:reply.threadId,to:reply.to}):null,mailOpportunityContext:mailOpportunity?JSON.stringify({id:mailOpportunity.id,recipient:email,bodyHash:await hash(mailOpportunity.body),rootOwner:rootOwner(context),applicationKey:await hash(mailOpportunity.applicationKey),editedDraftId:mailOpportunity.editedDraftId||null,...(mailOpportunity.generalTemplate?{generalTemplate:mailOpportunity.generalTemplate}:{}),...(context.privateMailSchedule?{scheduledOnly:true,sourceHash:await scheduledSourceHash(mailOpportunity)}:{})}):null});
+    recipients.set(email,{id,email,subject,fingerprint,raw,existing,cvVersionId:payload.cvVersionId||null,attachmentName:attachments?JSON.stringify(attachments.map(({bytes,...meta})=>meta)):attachment?.name||null,replyThreadId:reply?.threadId||null,followUpContext:followingUp?JSON.stringify({messageId:reply.messageId,threadId:reply.threadId,to:reply.to}):null,mailOpportunityContext:mailOpportunity?JSON.stringify({id:mailOpportunity.id,recipient:email,bodyHash:await hash(mailOpportunity.body),rootOwner:rootOwner(context),applicationKey:await hash(mailOpportunity.applicationKey),editedDraftId:mailOpportunity.editedDraftId||null,...(mailOpportunity.generalTemplate?{generalTemplate:mailOpportunity.generalTemplate}:{}),...(context.privateMailSchedule?{scheduledOnly:true,sourceHash:await scheduledSourceHash(mailOpportunity),outreachMode:mailOpportunity.outreachMode,emailHash:await hash(text),evidenceHash:mailOpportunity.evidenceHash}:{})}):null});
   }
   const createdDay=now().slice(0,10);
   const reserved=Number((await stmt(db,'SELECT count(*) AS n FROM google_send_queue WHERE owner_id=? AND created_day=?',context.userId,createdDay).first()).n);
@@ -216,7 +287,9 @@ async function enqueue(env,context,payload,fetcher){
     }
     // Each conditional insert reserves one daily slot atomically, including concurrent requests.
     const encryptMime=data.attachment||data.attachments||item.attachmentName?.endsWith('.pdf');
-    const storedMime=encryptMime?await protectDriveMime(env,context.userId,item.raw,Boolean(data.attachments)):item.raw;
+    const documents=context.privateMailSchedule||context.preserveApplicationText?context.applicationDocuments:null;
+    const envelope=encryptMime?await protectDriveMime(env,context.userId,item.raw,Boolean(data.attachments),documents):item.raw;
+    const storedMime=context.expectedGoogleIdentity&&payload.presetId?envelope+publicMarker:envelope;
     const insert=(guard='',args=[])=>stmt(db,`INSERT INTO google_send_queue(id,owner_id,profile_id,google_subject,google_email,fingerprint,recipient,subject,raw_mime,cv_version_id,attachment_name,reply_thread_id,follow_up_context,mail_opportunity_context,status,created_at,created_day)
       SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,? WHERE (SELECT count(*) FROM google_send_queue WHERE owner_id=? AND created_day=?)<?${guard}
       ON CONFLICT DO NOTHING RETURNING *`,item.id,context.userId,context.profileId,data.account.subject,data.account.email.toLowerCase(),item.fingerprint,item.email,item.subject,storedMime,item.cvVersionId,item.attachmentName,item.replyThreadId,item.followUpContext,item.mailOpportunityContext,now(),data.createdDay,context.userId,data.createdDay,LIMIT,...args);
@@ -253,9 +326,17 @@ async function dispatch(env,context,payload,fetcher){
     if(row.mail_opportunity_context){
       try{
         const routing=JSON.parse(row.mail_opportunity_context);
-        const frozenGeneral=routing.scheduledOnly===true&&context.scheduledApprovalId!==undefined;
+        const privateSchedule=routing.scheduledOnly===true&&context.scheduledApprovalId!==undefined;
+        // Older scheduled records were exclusively general enquiries. Tailored
+        // proposals must still pass the regular current draft and edit checks.
+        const frozenGeneral=privateSchedule&&(!routing.outreachMode||routing.outreachMode==='general_enquiry');
         const verified=await getOwnedMailOpportunityContext(env,context.userId,{id:routing.id,recipient:routing.recipient,editedDraftId:routing.editedDraftId||null,...(routing.generalTemplate?{generalTemplate:routing.generalTemplate}:{})},fetcher,undefined,{frozenGeneral});
-        if(frozenGeneral?await scheduledSourceHash(verified)!==routing.sourceHash:await hash(verified.body)!==routing.bodyHash)throw new SendError(409,'mail_opportunity_changed_review_required');
+        if(privateSchedule&&await scheduledSourceHash(verified)!==routing.sourceHash)throw new SendError(409,'mail_opportunity_changed_review_required');
+        if(!frozenGeneral&&await hash(verified.body)!==routing.bodyHash)throw new SendError(409,'mail_opportunity_changed_review_required');
+        if(privateSchedule&&!frozenGeneral){
+          const body=verified.emailBody||buildGpApplicationEmail(verified.mailEnvelope);
+          if(verified.outreachMode!==routing.outreachMode||verified.evidenceHash!==routing.evidenceHash||await hash(body.trim())!==routing.emailHash)throw new SendError(409,'mail_opportunity_changed_review_required');
+        }
         if(routing.rootOwner!==rootOwner(context)||routing.applicationKey!==await hash(verified.applicationKey))throw new SendError(409,'mail_opportunity_source_changed');
         if(verified.googleSubject!==account.subject||verified.to!==row.recipient||!frozenGeneral&&(verified.subject!==row.subject||verified.cvVersionId!==row.cv_version_id))throw new SendError(409,'mail_opportunity_changed_review_required');
         mailOpportunityGuard={id:verified.id,...verified.sourceState};
@@ -280,10 +361,10 @@ async function dispatch(env,context,payload,fetcher){
         results.push({id:row.id,status:'blocked_follow_up',reason:code});continue;
       }
     }
-    let rawMime;try{rawMime=await readQueuedMime(env,context.userId,row.raw_mime,Boolean(queuedApplicationAttachments(row.attachment_name)));}catch{await stmt(db,"UPDATE google_send_queue SET status='failed' WHERE owner_id=? AND id=? AND status='queued'",context.userId,row.id).run();results.push({id:row.id,status:'failed',reason:'attachment_integrity_failed'});continue;}
+    let rawMime;try{rawMime=(await readQueuedEnvelope(env,context.userId,row.raw_mime,Boolean(queuedApplicationAttachments(row.attachment_name)))).raw;}catch{await stmt(db,"UPDATE google_send_queue SET status='failed' WHERE owner_id=? AND id=? AND status='queued'",context.userId,row.id).run();results.push({id:row.id,status:'failed',reason:'attachment_integrity_failed'});continue;}
     const day=now().slice(0,10),attempted=now();
     const scheduleAt=Date.now(),scheduled=context.scheduledApprovalId!==undefined;
-    const scheduleSQL=!hasSchedules?'':scheduled?` AND EXISTS(SELECT 1 FROM mail_scheduled_approvals a WHERE a.id=? AND a.owner_id=? AND a.profile_id=? AND a.queue_id=google_send_queue.id AND a.mailbox=? AND a.status='sending' AND a.send_after<=? AND a.expires_at>? AND a.google_subject=google_send_queue.google_subject AND a.sender=google_send_queue.google_email AND a.recipient=google_send_queue.recipient AND a.cv_version_id=google_send_queue.cv_version_id AND a.consent_version='frozen_mail_v1') AND NOT EXISTS(SELECT 1 FROM mail_scheduled_approvals other WHERE other.queue_id=google_send_queue.id AND other.status IN ('approved','sending') AND other.id<>?)`:` AND NOT EXISTS(SELECT 1 FROM mail_scheduled_approvals a WHERE a.queue_id=google_send_queue.id AND a.status IN ('approved','sending'))`;
+    const scheduleSQL=!hasSchedules?'':scheduled?` AND EXISTS(SELECT 1 FROM mail_scheduled_approvals a WHERE a.id=? AND a.owner_id=? AND a.profile_id=? AND a.queue_id=google_send_queue.id AND a.mailbox=? AND a.status='sending' AND a.send_after<=? AND a.expires_at>? AND a.google_subject=google_send_queue.google_subject AND a.sender=google_send_queue.google_email AND a.recipient=google_send_queue.recipient AND a.cv_version_id=coalesce(google_send_queue.cv_version_id,'') AND a.consent_version='frozen_mail_v1') AND NOT EXISTS(SELECT 1 FROM mail_scheduled_approvals other WHERE other.queue_id=google_send_queue.id AND other.status IN ('approved','sending') AND other.id<>?)`:` AND NOT EXISTS(SELECT 1 FROM mail_scheduled_approvals a WHERE a.queue_id=google_send_queue.id AND a.status IN ('approved','sending'))`;
     const scheduleArgs=hasSchedules&&scheduled?[context.scheduledApprovalId,rootOwner(context),context.profileId,context.mailbox,scheduleAt,scheduleAt,context.scheduledApprovalId]:[];
     // The public-source reader can change readiness while Gmail is awaited.
     // Pin the exact verified private source/draft in the transport claim itself.
@@ -323,7 +404,18 @@ export async function handleGoogleSendRequest(request,env,context,fetcher=fetch)
   if(!['/api/google/mail/queue','/api/google/mail/preview','/api/google/mail/dispatch','/api/google/mail/suppress'].includes(path))return null;
   try{
     validateContext(context);const db=dbFor(env);
-    if(request.method==='GET'&&path==='/api/google/mail/queue')return json({items:(await all(db,'SELECT * FROM google_send_queue WHERE owner_id=? ORDER BY created_at DESC LIMIT 200',context.userId)).map(publicItem),automaticSending:false,dailyLimit:LIMIT});
+    if(request.method==='GET'&&path==='/api/google/mail/queue'){
+      const configured=await stmt(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='mail_scheduled_approvals' LIMIT 1").first();
+      if(!configured&&env.MAIL_SCHEDULER_ENABLED==='true')throw new SendError(503,'scheduler_storage_not_configured');
+      // Never place a pending scheduled row in a manual selection by default.
+      const active=configured?`EXISTS(SELECT 1 FROM mail_scheduled_approvals a
+        WHERE a.owner_id=? AND a.queue_id=q.id AND a.status IN ('approved','sending'))`:'0';
+      const rows=await all(db,`SELECT q.id,q.recipient,q.google_email,q.subject,q.status,q.created_at,q.attempted_at,q.gmail_message_id,
+       q.cv_version_id,q.attachment_name,q.reply_thread_id,q.follow_up_context,q.mail_opportunity_context,${active} AS scheduled,
+       CASE WHEN q.status='queued' THEN q.mail_opportunity_context IS NOT NULL OR substr(q.raw_mime,-${publicMarker.length})=? ELSE 0 END AS source_bound
+       FROM google_send_queue q WHERE q.owner_id=? ORDER BY q.created_at DESC LIMIT 200`,...(configured?[rootOwner(context)]:[]),publicMarker,context.userId);
+      return json({items:rows.map(row=>({...publicItem(row),...(row.source_bound?{scheduleAtSource:true}:{}),...(row.status==='queued'&&(row.scheduled||scheduledOnly(row))?{scheduled:true}:{})})),automaticSending:false,dailyLimit:LIMIT});
+    }
     if(request.method!=='POST')throw new SendError(405,'method_not_allowed');
     const origin=request.headers.get('Origin');if(origin&&origin!==new URL(request.url).origin)throw new SendError(403,'origin_rejected');
     const payload=await body(request);

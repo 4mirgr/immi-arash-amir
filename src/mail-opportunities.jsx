@@ -1,3 +1,4 @@
+import {SaveMailDraft} from './mail-actions';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {Bell,CalendarClock,Check,ChevronDown,ExternalLink,FileText,Mail,RefreshCw,Save,Send} from 'lucide-react';
 import {api,apiRetryAt,storageDailyReadLimitNotice} from './api';
@@ -61,7 +62,7 @@ const copy={
  schedule_must_be_within_next_23_5_hours:['برای ارسال، زمانی در ۲۳ ساعت و نیم آینده انتخاب کنید.','Choose a send time within the next 23½ hours.'],
  daily_scheduled_quota_or_guard:['ظرفیت ارسال زمان‌دار این روز تکمیل شده یا مجوز ارسال تغییر کرده است. وضعیت موارد ثبت‌شده را بررسی کنید.','The daily schedule is full or sending authorization has changed. Check the scheduled items.'],
  scheduler_not_enabled:['ارسال زمان‌دار فعلاً در دسترس نیست.','Scheduled sending is currently unavailable.'],
- active_approval_exists_cancel_before_rescheduling:['برای این نامه زمان ارسال ثبت شده است. برای تغییر زمان، ابتدا برنامهٔ فعلی را لغو کنید.','This message already has a send time. Cancel the existing schedule before choosing another time.'],
+ active_approval_exists_cancel_before_rescheduling:['برای این نامه زمان ارسال ثبت شده است. برای تغییر آن به منوی پیش‌نویس‌ها و زمان‌بندی بروید.','This message already has a send time. Change it under Drafts & scheduled.'],
  approval_already_started_or_terminal:['پردازش این نامه شروع شده یا پایان یافته است. آخرین وضعیت آن را بازخوانی کنید.','This message has started processing or finished. Refresh its latest status.'],
  terminal_no_automatic_retry:['ارسال ناموفق بود. پیش از تلاش دوباره وضعیت Gmail را بررسی کنید.','Delivery failed. Check Gmail before attempting another send.'],
  existing_dispatch_guard_blocked:['شرایط ارسال در زمان مقرر برقرار نبود. گیرنده، اتصال و متن را دوباره بررسی کنید.','The sending requirements were not met at the scheduled time. Check the recipient, connection and text again.'],
@@ -226,8 +227,12 @@ function ownedCvList(value,person,ownerId){
  return rows(value).filter(row=>CV_ID.test(row?.id||'')&&(!row.profileId||row.profileId===person)&&(!row.profile_id||row.profile_id===person)&&(!row.userId||row.userId===ownerId)&&(!row.user_id||row.user_id===ownerId)).sort((a,b)=>Number(b.version||b.revision||0)-Number(a.version||a.revision||0)||(Date.parse(b.createdAt||b.created_at||'')||0)-(Date.parse(a.createdAt||a.created_at||'')||0)||a.id.localeCompare(b.id));
 }
 function mailLetterParts(value){const body=typeof value?.coverLetter==='string'?value.coverLetter:typeof value?.body==='string'?value.body:value?.message?.body;if(!body)return null;const parts=body.split(/\n\s*\n/);return parts.length===6?{salutation:parts[0],opening:parts[1],clinic:parts[2],value:parts[3],closing:parts[4],signature:parts[5]}:null;}
+function privateDraft(delivery,mailbox,opportunityId,sourceLabel){
+ return {kind:'private',opportunityId,sourceLabel,mailbox,to:[delivery.recipient],cvVersionId:delivery.cvVersionId,
+  subject:delivery.subject||delivery.message?.subject,body:delivery.body||delivery.message?.body,coverLetter:delivery.coverLetter};
+}
 /** The visible letter is edited in place; saving is separate from sending. */
-function PrivateMailLetter({proposal,sourceChanged=false,disabled=false,preparing=false,general=false,en,onDirtyChange,onSave,onRefresh}){
+function PrivateMailLetter({proposal,draftContext,sourceChanged=false,disabled=false,preparing=false,general=false,en,onDirtyChange,onSave,onRefresh}){
  const t=(fa,english)=>en?english:fa,canonical=mailLetterParts(proposal),saved=proposal?.ownerEditNeedsReview&&proposal?.savedEdit;
  const base=canonical?{openingParagraph:saved?.openingParagraph||canonical.opening,clinicParagraph:saved?.clinicParagraph||canonical.clinic,valueParagraph:saved?.valueParagraph||canonical.value,closingParagraph:saved?.closingParagraph||canonical.closing}:null;
  const [draft,setDraft]=useState(null),[saving,setSaving]=useState(false),[error,setError]=useState('');
@@ -261,6 +266,11 @@ function PrivateMailLetter({proposal,sourceChanged=false,disabled=false,preparin
    <label><span dir={en?'ltr':'rtl'}>{t('دعوت به گفت‌وگو','Invitation to discuss')}</span><textarea aria-label={t('ویرایش بند چهارم نامهٔ فرصت ایمیلی','Edit email-opportunity closing paragraph')} rows={3} maxLength={2400} value={fields?.closingParagraph||''} disabled={disabled||saving} onChange={event=>change('closingParagraph',event.target.value)}/></label><div>{canonical.signature}</div>
   </div>:<div className="mail-opportunity-letter" dir="ltr" data-no-translate>{proposal.coverLetter||proposal.body||proposal.message?.body}</div>}
   {canonical&&<p className="section-help">{t('هر چهار بند قابل ویرایش‌اند؛ موضوع و اطلاعات تماس حفظ می‌شوند. تغییر متن به‌تنهایی مجوز ارسال نیست.','All four paragraphs are editable; the subject and contact details are preserved. Editing the letter does not approve sending.')}</p>}
+  {draftContext&&(!draftContext.ready||dirty)&&<SaveMailDraft person={draftContext.person} disabled={disabled||saving||preparing} drafts={[{
+   kind:'private',mailbox:draftContext.mailbox,to:draftContext.to,cvVersionId:draftContext.cvVersionId,opportunityId:draftContext.opportunityId,sourceLabel:draftContext.sourceLabel,
+   subject:proposal.subject||proposal.message?.subject,body:proposal.emailBody||proposal.message?.body||(proposal.coverLetter?proposal.body:''),
+   coverLetter:canonical&&fields?[canonical.salutation,fields.openingParagraph,fields.clinicParagraph,fields.valueParagraph,fields.closingParagraph,canonical.signature].join('\n\n'):proposal.coverLetter||proposal.body
+  }]}/>}
   {dirty&&canonical&&<div className="mail-opportunity-edit-actions"><p role="status">{t('پیش از ارسال، ویرایش را ذخیره کنید؛ متن و رزومه دوباره پیش‌نمایش می‌شوند.','Save your changes before sending; the letter and CV will be previewed again.')}</p><button type="button" className="mail-opportunity-send" data-save-mail-edit disabled={disabled||saving||!fields?.openingParagraph?.trim()||!fields?.clinicParagraph?.trim()||!fields?.valueParagraph?.trim()||!fields?.closingParagraph?.trim()} onClick={save}>{saving?<RefreshCw size={16} className="spin"/>:<Save size={16}/>} {t('ذخیرهٔ ویرایش و بازبینی نامه','Save edit and review letter')}</button><button type="button" className="text-button" disabled={disabled||saving} onClick={discard}>{proposal.ownerEditNeedsReview?t('جایگزینی متن با پیشنهاد تازه','Use the current suggested letter'):needsReview?t('بررسی دوبارهٔ منبع و آمادگی نامه','Recheck source and letter readiness'):t('کنار گذاشتن تغییرات','Discard changes')}</button></div>}
   {error&&<p className="notice" role="alert">{error}</p>}
  </section>;
@@ -281,7 +291,7 @@ const scheduleDisplay=(at,zone,locale)=>new Intl.DateTimeFormat(locale,{timeZone
 const initialScheduleTime=()=>Math.ceil((Date.now()+30*60000)/300000)*300000;
 const validSchedule=approval=>CV_ID.test(approval?.id||'')&&Number.isFinite(Date.parse(approval.sendAfter||''))&&['approved','sending','sent','delivery_unknown','failed','blocked','cancelled','expired'].includes(approval.status);
 
-function GeneralEnquirySchedule({en,count,disabled,onSchedule}){
+function MailOpportunitySchedule({en,count,disabled,onSchedule}){
  const t=(fa,english)=>en?english:fa;
  const [zone,setZone]=useState('Australia/Sydney');
  const [local,setLocal]=useState(()=>scheduleLocalValue(initialScheduleTime(),'Australia/Sydney'));
@@ -317,7 +327,7 @@ function GeneralEnquirySchedule({en,count,disabled,onSchedule}){
  </details>;
 }
 
-function GeneralEnquiryScheduleStatus({state,en,onRefresh,onCancel,busy,showHeader=true}){
+function MailOpportunityScheduleStatus({state,en,onRefresh,onCancel,busy,showHeader=true}){
  const t=(fa,english)=>en?english:fa;
  const names={approved:t('زمان‌بندی شد','Scheduled'),sending:t('در حال ارسال','Sending'),sent:t('ارسال شد','Sent'),delivery_unknown:t('نتیجهٔ ارسال نامشخص','Delivery unconfirmed'),failed:t('ارسال ناموفق','Delivery failed'),blocked:t('ارسال متوقف شد','Delivery blocked'),cancelled:t('لغو شد','Cancelled'),expired:t('زمان مجوز به پایان رسید','Approval expired')};
  if(!state?.approvals?.length&&!state?.uncertain&&!state?.code)return null;
@@ -487,9 +497,9 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
  useEffect(()=>{const dialog=batchDialog.current;if(dialog&&!dialog.open)dialog.showModal();},[batchReview]);
  useEffect(()=>{load();},[load]);
  useEffect(()=>{
-  if(person!=='arash'||open?.scope!==scope||bucket==='ready'||actionLock.current)return;
+  if(person!=='arash'||open?.scope!==scope||actionLock.current)return;
   const active=opportunity(open.id);
-  if(!active||!general&&active.bucket!=='general'&&!priorContactCode(active.priorContact))return;
+  if(!active||researchList&&active.bucket==='research'&&!priorContactCode(active.priorContact))return;
   readSchedule(open.id);
  },[scope,bucket,open?.id,Boolean(focusedItem||items.some(item=>item.id===open?.id))]);
  const unreadCount=ownedSnapshot?.unreadCount;
@@ -603,7 +613,7 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
   }finally{if(actionLock.current===operation)actionLock.current=null;if(alive(requested)){setBusy(null);await load();}}
  }
  async function schedule(ids,sendAfter,approved){
-  if(!general||actionLock.current||!ids.length||anyDirty()||coolingDown())return;
+  if(researchList||actionLock.current||!ids.length||anyDirty()||coolingDown())return;
   const frozen=approved||ids.map(id=>({id,review:previewRef.current[id],deliveries:previewRef.current[id]?.reviews}));
   if(frozen.some(({id,review,deliveries})=>previewRef.current[id]!==review||!canSend(id,review)||!deliveries?.length)){
    setError({scope,kind:'schedule',code:'review_changed'});return;
@@ -720,14 +730,14 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
    <button type="button" className="secondary" aria-pressed={researchList} disabled={Boolean(busyHere)||hasDirty} onClick={()=>changeBucket('research')}>{t('همهٔ سرنخ‌ها','All leads')}{Number.isFinite(ownedSnapshot?.allCount)&&<span className="mail-opportunity-general-count">{number(ownedSnapshot.allCount)}</span>}</button>
   </div>
   <p className="section-help mail-opportunity-list-help">{researchList?t('همهٔ سرنخ‌های این صندوق و وضعیت بررسی یا مکاتبه را اینجا می‌بینید. برای بازبینی یک مورد آماده، کارت آن را باز کنید.','See this mailbox’s leads and their research or correspondence status. Open the card to review an actionable item.'):general?t('سرنخ‌هایی که پس از پنج روز هنوز اطلاعات کافی برای نامهٔ اختصاصی ندارند، اینجا می‌آیند. با گیرندهٔ تأییدشده می‌توانید قالب را انتخاب کنید و ارسال را اکنون یا برای ساعت دلخواه تأیید کنید.','Leads with insufficient detail for a tailored letter after five days appear here. With a verified recipient, choose a template and approve sending now or at a time you select.'):t('اینجا نامه‌های اختصاصی آمادهٔ بازبینی را می‌بینید. بررسی بقیهٔ سرنخ‌ها در پس‌زمینه ادامه دارد.','Review prepared, tailored letters here. Research on the remaining leads continues in the background.')}</p>
-  {(general||researchList)&&<details key={scope+':'+bucket} className="mail-opportunity-schedule-options mail-opportunity-schedule-history" onToggle={event=>{if(event.currentTarget.open)readScheduleHistory();}}>
+  <details key={scope+':'+bucket} className="mail-opportunity-schedule-options mail-opportunity-schedule-history" onToggle={event=>{if(event.currentTarget.open)readScheduleHistory();}}>
    <summary><CalendarClock size={17}/>{t('زمان‌بندی‌های این صندوق','Scheduled emails for this mailbox')}</summary>
    <button type="button" className="text-button" disabled={Boolean(busyHere)||history?.loading} onClick={readScheduleHistory}><RefreshCw size={14}/>{t('بازخوانی وضعیت','Refresh status')}</button>
    {history?.loading&&<p className="section-help" role="status">{t('در حال دریافت زمان‌بندی‌ها…','Loading scheduled emails…')}</p>}
    {history?.code&&<MailFailure code={history.code} en={en}/>}
    {history?.ids?.length===0&&!history.loading&&<p className="section-help">{t('در این صندوق هنوز ایمیل زمان‌داری ثبت نشده است.','There are no scheduled emails for this mailbox yet.')}</p>}
-   {history?.ids?.map(id=><GeneralEnquiryScheduleStatus key={id} state={visibleSchedules[id]} en={en} busy={Boolean(busyHere)||history.loading} onCancel={approvalId=>cancelSchedule(id,approvalId)} showHeader={false}/>)}
-  </details>}
+   {history?.ids?.map(id=><MailOpportunityScheduleStatus key={id} state={visibleSchedules[id]} en={en} busy={Boolean(busyHere)||history.loading} onCancel={approvalId=>cancelSchedule(id,approvalId)} showHeader={false}/>)}
+  </details>
   <div className="mail-opportunities-controls"><label>{t('صندوق منبع و فرستنده','Source and sender mailbox')}<select aria-label={t('صندوق فرصت‌های ایمیلی','Email opportunity mailbox')} value={mailbox} disabled={Boolean(busyHere)||hasDirty} onChange={event=>setMailbox(event.target.value)}><option value="primary">{googleAccountLabel(person,'primary',connection?.state.email)}</option><option value="secondary">{googleAccountLabel(person,'secondary',secondaryConnection?.state.email)}</option></select></label>
    <label>{t('منشأ سرنخ','Lead source')}
     <select aria-label={t('منبع فرصت‌های ایمیلی','Email opportunity source')} value={source} disabled={Boolean(busyHere)||hasDirty} onChange={event=>changeSource(event.target.value)}>
@@ -769,15 +779,19 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
      {!prior&&(general||researchList&&item.bucket==='general')&&item.canPrepare!==true&&<div className="notice mail-opportunity-action-note" role="status"><MailFailure code={item.generalReason||'published_recruitment_contact_required'} en={en}/></div>}
      {researchList&&item.bucket==='research'&&!prior&&!item.reviewReason&&<p className="section-help">{t('این سرنخ هنوز نامهٔ آماده‌ای برای اقدام ندارد. وضعیت منبع را در همین کارت ببینید.','This lead has no prepared letter yet. The source status is available on this card.')}</p>}
      {nextBucket&&!scheduleLocked&&<button type="button" className="secondary mail-opportunity-open-list" onClick={()=>changeBucket(nextBucket,item)}>{nextBucket==='ready'?t('بازبینی در صندوق نامه‌های آماده','Review in the ready-letter inbox'):t('بازبینی و زمان‌بندی در استعلام‌های عمومی','Review and schedule in general enquiries')}</button>}
-     <GeneralEnquiryScheduleStatus state={scheduled} en={en} busy={Boolean(busyHere)} onRefresh={()=>readSchedule(item.id,{manual:true})} onCancel={approvalId=>cancelSchedule(item.id,approvalId)}/>
+     <MailOpportunityScheduleStatus state={scheduled} en={en} busy={Boolean(busyHere)} onRefresh={()=>readSchedule(item.id,{manual:true})} onCancel={approvalId=>cancelSchedule(item.id,approvalId)}/>
      {issues.length>0&&!terminal&&!scheduleLocked&&<div className="notice mail-opportunity-action-note" role="status"><strong>{ready?t('گیرنده‌هایی که در این ارسال نیستند','Recipients excluded from this send'):t('پیش‌نمایش هنوز قابل تأیید نیست','Preview cannot be approved yet')}</strong>{issues.map((issue,index)=><MailFailure key={issue.code+':'+index} {...issue} en={en}/>)}{!ready&&!permanent&&<button type="button" className="secondary" disabled={Boolean(busyHere)||!selectedCV||dirty} onClick={()=>prepare([item.id])}>{t('بررسی دوبارهٔ آمادگی نامه','Check letter readiness again')}</button>}{issues.some(({code})=>/reconnect|google_connection|not_connected|scope|gmail_send_consent/.test(code))&&<button type="button" className="secondary" onClick={onSettings}>{t('بررسی اتصال همین حساب','Check this account’s connection')}</button>}</div>}
      {result&&<div className={'mail-opportunity-result result-'+result.status} role="status"><strong>{labelResult(result.status)}</strong>{result.code&&<MailFailure code={result.code} en={en}/>} {result.items?.map((row,index)=><div key={row.id||index}><p><bdi>{row.recipient}</bdi> · {labelResult(row.status)}</p>{row.code&&row.status!=='blocked'&&<MailFailure code={row.code} en={en}/>}</div>)}{result.status==='delivery_unknown'&&<p>{t('ممکن است Gmail نامه را پذیرفته باشد. ابتدا پوشهٔ ارسال‌شده‌ها و نتیجهٔ صف را بررسی کنید.','Gmail may have accepted the message. Check Sent and the queue result before taking another action.')}</p>}</div>}
      {!researchList&&(usable||terminal)&&!scheduleLocked&&<><div className="mail-opportunity-card-cv"><label>{t('رزومهٔ همین آگهی','CV for this opportunity')}<select aria-label={t('رزومهٔ همین آگهی','CV for this opportunity')} value={selectedCV} disabled={Boolean(busyHere)||terminal||dirty} onChange={event=>changeCardCV(item.id,event.target.value)}>{!selectedCV&&<option value="">{t('رزومه را انتخاب کنید','Select a CV')}</option>}{ownVersions.map(version=><option key={version.id} value={version.id}>{cvLabel(version)}{(version.isDefault||version.is_default)?t(' · پیش‌فرض ذخیره‌شده',' · Saved default'):''}</option>)}</select></label>{general?<label>{t('قالب استعلام عمومی','General enquiry template')}<select value={generalTemplate(item.id)} disabled={Boolean(busyHere)||terminal||hasDirty} onChange={event=>changeGeneralTemplate(item.id,event.target.value)}><option value="direct">{t('مستقیم · نظارت و اسپانسرشیپ','Direct · supervision and sponsorship')}</option><option value="community">{t('همکاری بلندمدت · تیم و جامعه','Long-term fit · team and community')}</option></select></label>:<small>{t('فقط پیوست همین درخواست تغییر می‌کند؛ متن و تأیید ارسال دوباره بررسی می‌شوند.','Only this application’s attachment changes; its letter and send review are checked again.')}</small>}</div>
-     <PrivateMailLetter key={scope+':'+item.id+':'+selectedCV+':'+(general?generalTemplate(item.id):'')} proposal={letterProposal} general={general} sourceChanged={sourceChanged} disabled={Boolean(busyHere)||terminal||!selectedCV} preparing={preparing} en={en} onDirtyChange={changed=>setCaseDirty(item.id,selectedCV,changed)} onSave={edit=>saveMailEdit(item.id,edit)} onRefresh={()=>{setCaseDirty(item.id,selectedCV,false);prepare([item.id]);}}/></>}
+     <PrivateMailLetter key={scope+':'+item.id+':'+selectedCV+':'+(general?generalTemplate(item.id):'')} proposal={letterProposal} draftContext={terminal?null:{person,mailbox,ready,to:recipients,cvVersionId:selectedCV,opportunityId:item.id,sourceLabel:item.clinicName||item.title}} general={general} sourceChanged={sourceChanged} disabled={Boolean(busyHere)||terminal||!selectedCV} preparing={preparing} en={en} onDirtyChange={changed=>setCaseDirty(item.id,selectedCV,changed)} onSave={edit=>saveMailEdit(item.id,edit)} onRefresh={()=>{setCaseDirty(item.id,selectedCV,false);prepare([item.id]);}}/></>}
      <MailResearchDetails research={item.research} en={en} date={date}/><div className="mail-opportunity-signals">{[['level1',t('نظارت Level 1','Level 1 supervision')],['sponsorship',t('اسپانسرشیپ کارفرما','Employer visa sponsorship')],['pesci',t('مدارک و سمت PESCI','PESCI position and documents')]].map(([key,title])=><div key={key}><strong>{title}</strong><span>{item.fit?.[key]==='supported'?t('در متن آمده؛ نیازمند تأیید','Mentioned; confirmation required'):item.fit?.[key]==='restricted'?t('محدودیت در متن آمده','Restriction stated'):t('هنوز روشن نیست','Not established')}</span></div>)}</div>{item.fit?.why?.some(code=>fitReasons[code])&&<details className="mail-opportunity-fit"><summary>{t('چرا این مورد ارزش بررسی دارد؟','Why is this item worth reviewing?')}</summary><ul>{item.fit.why.filter(code=>fitReasons[code]).map(code=><li key={code}>{fitReasons[code][en?1:0]}</li>)}</ul></details>}<p className="section-help">{t('این ارزیابی از متن پیام و منبع آن است؛ تأیید جاب‌آفر، سوپروایزر یا ویزا نیست.','This assessment uses the message and its source; it does not confirm an offer, supervisor or visa.')}</p><div className="mail-opportunity-source-actions">{source&&<a className="secondary" href={source} target="_blank" rel="noreferrer">{t('بازکردن منبع آگهی','Open opportunity source')}<ExternalLink size={14}/></a>}{gmailLink&&<a className="text-button" href={gmailLink} target="_blank" rel="noreferrer">{t('بازکردن ایمیل منبع در همین حساب','Open the source email in this account')}<Mail size={14}/></a>}</div>
      {usable&&!scheduleLocked&&review?.availableRecipients?.length>0&&<fieldset className="mail-opportunity-recipients"><legend>{t('گیرندگان این آگهی','Recipients for this opportunity')}</legend>{review.availableRecipients.map(recipient=><label key={recipient}><input type="checkbox" checked={!persistentIssueAt(review,recipient)&&(recipientRef.current[item.id]||review.selectedRecipients||review.availableRecipients).includes(recipient)} disabled={Boolean(busyHere)||terminal||dirty||persistentIssueAt(review,recipient)||Boolean(result?.items?.some(row=>row.recipient===recipient&&TERMINAL.has(row.status)))} onChange={()=>chooseRecipient(item.id,recipient)}/><bdi>{recipient}</bdi></label>)}</fieldset>}
      {review&&ready&&<section className="mail-opportunity-review"><h4><FileText size={17}/>{t('ایمیل و پیوست‌های آمادهٔ ارسال','Email and attachments ready to send')}</h4><dl><div><dt>{t('فرستنده','Sender')}</dt><dd><bdi>{review.sender}</bdi></dd></div><div><dt>{t('گیرندگان','Recipients')}</dt><dd>{recipients.map(recipient=><bdi key={recipient}>{recipient}</bdi>)}</dd></div><div><dt>{t('رزومه','CV')}</dt><dd data-no-translate>{cvLabel(ownVersions.find(version=>version.id===review.cvVersionId))}</dd></div></dl>
-      {general&&(scheduled?.checked&&scheduled.enabled===false?<p className="section-help">{codeText('scheduler_not_enabled')}</p>:<GeneralEnquirySchedule key={review.reviews.map(x=>x.reviewHash).join(':')} en={en} count={review.reviews.length} disabled={Boolean(busyHere)||Boolean(quotaError)||hasDirty} onSchedule={when=>schedule([item.id],when)}/>)}
+      <div className="mail-opportunity-delivery-actions">
+       <button type="button" className="primary" disabled={Boolean(busyHere)||Boolean(quotaError)||hasDirty} onClick={()=>send([item.id])}><Send size={16}/>{t('تأیید و ارسال اکنون','Confirm and send now')}</button>
+       <SaveMailDraft person={person} disabled={Boolean(busyHere)} drafts={review.reviews.map(delivery=>privateDraft(delivery,mailbox,item.id,item.clinicName||item.title))}/>
+      </div>
+      {scheduled?.checked&&scheduled.enabled===false?<p className="section-help">{codeText('scheduler_not_enabled')}</p>:<MailOpportunitySchedule key={review.reviews.map(x=>x.reviewHash).join(':')} en={en} count={review.reviews.length} disabled={Boolean(busyHere)||Boolean(quotaError)||hasDirty} onSchedule={when=>schedule([item.id],when)}/>}
       {(Array.isArray(review.reviews)&&review.reviews.length?review.reviews:[review]).map((delivery,index)=><section className="mail-opportunity-final-delivery" key={delivery.recipient||index}>{review.reviews?.length>1&&<p>{t('گیرندهٔ همین ایمیل','Recipient for this email')} · <bdi>{delivery.recipient}</bdi></p>}<ReviewedMailDocuments delivery={delivery} en={en} inline/></section>)}<p className="section-help">{t('با دکمهٔ سبز، همین متن ایمیل و پیوست‌های نمایش‌داده‌شده از Gmail انتخاب‌شده ارسال می‌شوند.','The green button sends this exact email and the displayed attachments from the selected Gmail account.')}</p>
      </section>}
      {usable&&!review&&!selectedCV&&<p className="notice">{codeText('cv_required')}</p>}
@@ -804,7 +818,8 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
      {row.issues?.map((issue,index)=><MailFailure key={issue.code+':'+index} {...issue} en={en}/>)}
      {row.result?.items?.map(outcome=><div key={outcome.recipient}><p><bdi>{outcome.recipient}</bdi> · {labelResult(outcome.status)}</p>{outcome.code&&outcome.status!=='blocked'&&<MailFailure code={outcome.code} en={en}/>}</div>)}
     </li>)}</ol>
-    {general&&visibleBatch.ready.length>0&&<GeneralEnquirySchedule key={visibleBatch.ready.flatMap(row=>row.deliveries.map(delivery=>delivery.reviewHash)).join(':')} en={en} count={visibleBatch.ready.reduce((total,row)=>total+row.deliveries.length,0)} disabled={Boolean(busyHere)||Boolean(quotaError)||hasDirty} onSchedule={when=>schedule(visibleBatch.ready.map(row=>row.id),when,visibleBatch.ready)}/>}
+    {visibleBatch.ready.length>0&&<SaveMailDraft person={person} disabled={Boolean(busyHere)} drafts={visibleBatch.ready.flatMap(row=>row.deliveries.map(delivery=>privateDraft(delivery,mailbox,row.id,row.title)))}/>}
+    {visibleBatch.ready.length>0&&<MailOpportunitySchedule key={visibleBatch.ready.flatMap(row=>row.deliveries.map(delivery=>delivery.reviewHash)).join(':')} en={en} count={visibleBatch.ready.reduce((total,row)=>total+row.deliveries.length,0)} disabled={Boolean(busyHere)||Boolean(quotaError)||hasDirty} onSchedule={when=>schedule(visibleBatch.ready.map(row=>row.id),when,visibleBatch.ready)}/>}
    </div>
    <footer>
     <button type="button" className="secondary" autoFocus onClick={()=>batchDialog.current.close()}>{t('بازگشت','Back')}</button>

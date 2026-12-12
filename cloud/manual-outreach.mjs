@@ -68,7 +68,7 @@ async function messageInput(request,context,action){
  if(value.coverLetter!==undefined&&typeof value.coverLetter!=='string')fail(400,'invalid_manual_outreach');
  const coverLetter=typeof value.coverLetter==='string'?value.coverLetter.trim():'';
  if(coverLetter&&(context.profileId!=='arash'||!cvVersionId||!practiceName||coverLetter.length>50000||/\0/.test(coverLetter)))fail(400,'manual_cover_letter_documents_required');
- if(action==='send'&&(value.confirmSend!==true||typeof value.reviewHash!=='string'||!/^[a-f0-9]{64}$/.test(value.reviewHash)))fail(409,'explicit_review_required');
+ if(action!=='preview'&&(value.confirmSend!==true||typeof value.reviewHash!=='string'||!/^[a-f0-9]{64}$/.test(value.reviewHash)))fail(409,'explicit_review_required');
  return {recipient,subject,body,cvVersionId,practiceName,coverLetter,reviewHash:value.reviewHash};
 }
 
@@ -86,7 +86,7 @@ export async function handleManualOutreachRequest(request,env,context,fetcher=fe
  const url=new URL(request.url);
  if(!url.pathname.startsWith(BASE))return null;
  const endpoint=url.pathname.slice(BASE.length);
- if(!['options','preview','send'].includes(endpoint))return null;
+ if(!['options','preview','send','queue'].includes(endpoint))return null;
  let transportStarted=false;
  try{
   assertWorkspace(request,context);
@@ -99,7 +99,7 @@ export async function handleManualOutreachRequest(request,env,context,fetcher=fe
   const cv=cvVersionId?(await select(context,'immi_cv_versions','id,text,version','&id=eq.'+encodeURIComponent(cvVersionId)))?.[0]:null;
   if(cvVersionId&&(cv?.id!==cvVersionId||typeof cv.text!=='string'))fail(404,'cv_not_found');
   const clinicId='cl_'+hex(await crypto.subtle.digest('SHA-256',encoder.encode(recipient))).slice(0,20);
-  const frozen={...context,expectedGoogleIdentity:{subject:identity.google_sub,email:identity.email},outreachPdfCv:context.profileId==='arash',
+  const frozen={...context,preserveApplicationText:endpoint==='queue',expectedGoogleIdentity:{subject:identity.google_sub,email:identity.email},outreachPdfCv:context.profileId==='arash',
    ...(coverLetter?{applicationDocuments:{practiceName,coverLetter}}:{}),
    rest:async(table,query)=>{
     if(table==='immi_cv_versions')return cv?[cv]:[];
@@ -135,6 +135,7 @@ export async function handleManualOutreachRequest(request,env,context,fetcher=fe
   // An existing receipt is never dispatched again through this composed action.
   if(queued.reused!==false||queued.status!=='queued')return json({recipient,
    status:queued.status==='sent'&&!queued.gmailMessageId?'delivery_unknown':queued.status,sent:false,reused:true,automaticRetry:false});
+  if(endpoint==='queue')return json({id:queued.id,sender:queued.sender,recipient,status:'queued',sent:false,reused:false,automaticRetry:false},201);
   transportStarted=true;
   const delivery=await call('dispatch',{ids:[queued.id]});
   const item=delivery.data.items?.find(row=>row.id===queued.id);

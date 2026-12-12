@@ -13,7 +13,7 @@ export function MobileWorkspaceNavigation({person,items,tab,onNavigate,tones}){
  const available=items.filter(([id])=>person==='arash'?!['study','funding'].includes(id):id!=='pesci');
  const title=label=>english?(UI_TRANSLATIONS[label]||label):label;
  const groups=[
-  [person==='arash'?'کار و آمادگی':'مسیرهای اصلی',person==='arash'?'Work and preparation':'Main pathways',person==='arash'?['overview','opportunities','mail','cv','pesci','roadmap']:['overview','roadmap','funding','study','opportunities','mail','cv']],
+  [person==='arash'?'کار و آمادگی':'مسیرهای اصلی',person==='arash'?'Work and preparation':'Main pathways',person==='arash'?['overview','opportunities','mail','outbox','cv','pesci','roadmap']:['overview','roadmap','funding','study','opportunities','mail','outbox','cv']],
   ['رشد حرفه‌ای','Professional development',['linkedin','development','team']],
   ['اتصال‌ها و ابزارها','Connections and tools',['sources','automation','settings']],
  ];

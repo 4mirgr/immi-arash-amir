@@ -32,7 +32,7 @@ export async function handleMailOpportunitySendRequest(request,env,context,fetch
   const reserveSchedule=scheduling?privateMailSchedule(env,context,selected.sendAfter):null;
   const proposal=await prepareOwnedMailOpportunity(env,context,match[1],{cvVersionId:selected.cvVersionId,...(selected.generalTemplate?{generalTemplate:selected.generalTemplate}:{})});
   if(!proposal?.readyForReview){const missing=proposal?.missing||proposal?.missingFields||[];return json({error:missing[0]||'mail_opportunity_evidence_required',missing,sent:false},409);}
-  if(scheduling&&proposal.outreachMode!=='general_enquiry')fail('private_schedule_context_required',409);
+  if(scheduling&&!['general_enquiry','job_application','initial_enquiry'].includes(proposal.outreachMode))fail('private_schedule_context_required',409);
   if(selected.editedDraftId!==undefined&&selected.editedDraftId!==proposal.editedDraftId||!isPreview&&(selected.editedDraftId||null)!==(proposal.editedDraftId||null))fail('mail_opportunity_edit_context_changed',409);
   const availableRecipients=[...new Set((proposal.recipients||[]).map(item=>typeof item==='string'?item:item?.recipient||item?.value).filter(Boolean))];
   const recipient=(selected.recipient||availableRecipients[0]||'').toLowerCase();
@@ -70,7 +70,7 @@ export async function handleMailOpportunitySendRequest(request,env,context,fetch
   const queuedResponse=await handleGoogleSendRequest(actionRequest('queue'),env,frozen,fetcher),queued=await queuedResponse.json();
   if(!queuedResponse.ok)return json(queued,queuedResponse.status);
   const queue=queued.items?.[0];if(!queue?.id)fail(queued.excluded?.[0]?.reason||'mail_opportunity_queue_unavailable',409);
-  if(scheduling){if(!queued.approval?.id)fail('schedule_reservation_unconfirmed',503);return json({id:match[1],outreachMode:'general_enquiry',generalTemplate:proposal.generalTemplate,recipient,status:'scheduled',approval:queued.approval,sent:false,automaticRetry:false},201);}
+  if(scheduling){if(!queued.approval?.id)fail('schedule_reservation_unconfirmed',503);return json({id:match[1],outreachMode:proposal.outreachMode,generalTemplate:proposal.generalTemplate,recipient,status:'scheduled',approval:queued.approval,sent:false,automaticRetry:false},201);}
   // Reused sent/uncertain records are displayed, never transported again.
   let delivered={items:[queue]};
   if(queue.status==='queued'){
