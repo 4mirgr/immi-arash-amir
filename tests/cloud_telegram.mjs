@@ -43,3 +43,25 @@ test('membership revoked between candidate selection and transport cancels the c
 test('automatic membership authorization is per owner and uses at most five checks for two owners and three sends',async()=>{const f=fixture();enabled(f,'amir',12345);enabled(f,'arash',23456);await seed(f,'AU',6);await dispatch(f.env,f.fetcher,now+1000);assert.equal(f.membershipCalls.length,5);assert(f.membershipCalls.every(c=>JSON.parse(c.options.body).p_owner===JSON.parse(c.options.body).p_profile+'-owner'));const g=fixture();enabled(g,'amir',12345);enabled(g,'arash',23456);await seed(g,'AU',1);const guarded=async(url,options)=>url.includes('/rpc/immi_automation_owner_active')?Response.json(JSON.parse(options.body).p_profile==='arash'):g.fetcher(url,options);const r=await dispatch(g.env,guarded,now+1000);assert.equal(r.membershipSkipped,1);assert.equal(g.calls.filter(c=>c.url.endsWith('/sendMessage')).length,1);assert.equal(JSON.parse(g.calls.find(c=>c.url.endsWith('/sendMessage')).options.body).chat_id,'23456');});
 
 test('authenticated manual test does not require the unattended membership RPC configuration',async()=>{const f=fixture();await link(f);await f.call('amir','settings',{enabled:true,quietStart:0,quietEnd:0});delete f.env.AUTOMATION_MEMBERSHIP_KEY;assert.equal((await(await f.call('amir','test',{})).json()).status,'sent');assert.equal(f.membershipCalls.length,0);});
+
+test('Arash sees a published Level 1 overseas GP lead before a backlog of unrelated jobs and EOI, without claiming eligibility',async()=>{
+ const f=fixture();enabled(f,'arash',23456);
+ const source={id:'reviewed-hwq-cunnamulla-10004352',name:'Synthetic workforce board',country:'AU',state:'QLD',trust:'official',allowedHosts:['jobs.example.invalid']};
+ const fullText='All levels of supervision available, from Level 1 onwards, subject to relevant approvals. Visa sponsorship may be available for suitable candidates residing in Australia or overseas, subject to eligibility.';
+ await upsertOpportunityBatch(f.env.OPPORTUNITY_DB,source,Array.from({length:15},(_,i)=>({externalId:'old'+i,title:'Medical Officer '+i,url:'https://jobs.example.invalid/old'+i,opportunityType:'job'})),now-1000);
+ await upsertOpportunityBatch(f.env.OPPORTUNITY_DB,source,[
+  {externalId:'reserve',title:'GP employment register',kind:'employment_register',fullText,url:'https://jobs.example.invalid/backup'},
+  {externalId:'job',title:'General Practitioner — Cunnamulla 10004352',fullText,url:'https://jobs.example.invalid/job'},
+  {externalId:'alias',title:'Family Doctor',url:'https://jobs.example.invalid/alias'},
+  {externalId:'other',title:'GPs for a growing team',url:'https://jobs.example.invalid/plural'}
+ ],now);
+ await dispatch(f.env,f.fetcher,now+1000);
+ const messages=f.calls.map(c=>JSON.parse(c.options.body));
+ assert.match(messages[0].text,/10004352/);assert.match(messages[0].text,/از سطح ۱/);
+ assert.match(messages[0].text,/رصد فرصت‌ها/);
+ assert.equal(messages[0].reply_markup.inline_keyboard[0][0].url,'https://drgerami-md.ir/aus/');
+ assert.match(messages.slice(1).map(m=>m.text).join(' '),/Family Doctor/);
+ assert.match(messages.slice(1).map(m=>m.text).join(' '),/GPs for/);
+ await dispatch(f.env,f.fetcher,now+2000);
+ assert.equal(f.calls.filter(c=>JSON.parse(c.options.body).text.includes('10004352')).length,1);
+});

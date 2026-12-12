@@ -14,3 +14,27 @@ test('migrated canonical ACT page recognizes the explicit publisher empty notice
  assert.throws(()=>normalizeChnGpSourceRecords(source,page('<p hidden>'+notice+'</p>')));
  assert.throws(()=>normalizeChnGpSourceRecords(source,page('<script>'+JSON.stringify(notice)+'</script>')));
 });
+const article=(slug,title,withStart=false)=>`<article><div><h2><a href="/jobs/${slug}">${title}</a></h2>
+ <dl>${withStart?'<div><dt>Preferred start:</dt><dd>3 December 2026</dd></div>':''}
+ <div><dt>Location:</dt><dd>City, (Inner metro) North Canberra</dd></div>
+ <div><dt>Hours:</dt><dd>Negotiable</dd></div></dl></div><a href="/jobs/${slug}">See details</a></article>`;
+const jobList=cards=>page('<section id="jobs-list-2073">'+cards+'</section>');
+test('ACT jobs articles preserve the clinic branch, location and preferred start without inventing publication dates',()=>{
+ const first=article('part-time-gp','Part-time General Practitioner (GP) – Example Practice',true);
+ const second=article('general-practitioner','General Practitioner – Sample Clinic - South Branch');
+ const ignored=article('extra','GP – Other Clinic');
+ const rows=normalizeChnGpSourceRecords(source,jobList(first+second+'<section hidden>'+ignored+'</section><script>'+ignored+'</script>'+article('nurse','Practice Nurse at GP – Sample')));
+ assert.deepEqual(rows.map(x=>x.organization),['Example Practice','Sample Clinic - South Branch']);
+ assert.equal(rows[0].url,'https://chnact.org.au/jobs/part-time-gp');
+ assert.equal(rows[0].location,'City, (Inner metro) North Canberra');
+ assert.match(rows[0].summary,/Preferred start:\s*3 December 2026/);
+ assert.ok(rows.every(x=>x.publishedAt===null&&x.closingAt===null));
+});
+test('ACT jobs articles reject ambiguous identities, wrong publishers and unrelated article markup',()=>{
+ const original=article('gp','General Practitioner – Example');
+ for(const html of [jobList(original+original),jobList(original.replace('/jobs/gp','https://foreign.invalid/jobs/gp')),
+  jobList(original.replace('/jobs/gp','/jobs/other')),jobList(original.replaceAll('/jobs/gp','/jobs/gp?extra')),
+  jobList(original).replace('Capital Health Network','Unknown publisher'),page(original)]){
+  assert.throws(()=>normalizeChnGpSourceRecords(source,html));
+ }
+});

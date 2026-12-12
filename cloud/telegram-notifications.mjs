@@ -1,3 +1,4 @@
+import {gpTitleSql} from './opportunity-store.mjs';
 // Explicitly linked private chats only. Public opportunities never contain mail/CV content.
 import {checkAutomationMembership} from './automation-membership.mjs';
 import {getOwnedMailOpportunityContext,MAIL_OPPORTUNITY_NEW_SOURCE_SQL} from './mail-opportunities.mjs';
@@ -125,15 +126,61 @@ export async function handleTelegramWebhook(request,env){
  }catch(error){return json({error:error instanceof TelegramError?error.code:'telegram_webhook_failed'},error instanceof TelegramError?error.status:500);}
 }
 function opportunityText(row){let data={};try{data=JSON.parse(row.data)||{};}catch{}const organization=typeof data.organization==='string'?data.organization:'';const clean=v=>String(v||'').replace(/[\u0000-\u001f]/g,' ').slice(0,400);let url='';try{const u=new URL(row.url);if(u.protocol==='https:'&&!u.username&&!u.password)url=u.href;}catch{}return [data.kind==='employment_register'?'گزینهٔ رزرو برای بررسی · ثبت علاقه‌مندی به همکاری':'فرصت تازه در Masir',clean(row.title),organization?clean(organization):'',clean(row.country)+' · '+clean(row.state),row.closing_at?'مهلت منبع: '+clean(row.closing_at):'مهلت نامشخص؛ نیازمند بررسی',url].filter(Boolean).join('\n').slice(0,3500);}
+// These exact published qualifications must occur together in the same live
+// workforce advert. They do not establish an individual registration or visa.
+const supervisedOverseasSource='reviewed-hwq-cunnamulla-10004352';
+function overseasHighlight(edition){
+ if(edition.source_id!==supervisedOverseasSource||edition.trust!=='official'||edition.state!=='QLD')return false;
+ let item;
+ try{item=JSON.parse(edition.data);}catch{return false;}
+ return item?.kind==='vacancy'&&typeof item.fullText==='string'&&item.fullText.includes('All levels of supervision available, from Level 1 onwards, subject to relevant approvals')&&
+  item.fullText.includes('Visa sponsorship may be available for suitable candidates residing in Australia or overseas, subject to eligibility');
+}
+function careerAlert(edition){
+ if(overseasHighlight(edition))return [
+  '🎯 یک فرصت کاری متناسب با مسیر شما پیدا شد.',
+  '📍 Cunnamulla · Queensland  |  GP · 10004352',
+  'مرکز برای پزشک عمومی نیرو می‌خواهد. نظارت از سطح ۱ را با تأییدهای لازم ارائه می‌کند و برای متقاضی خارج از استرالیا هم امکان اسپانسر ویزا را بررسی می‌کند.',
+  'در پنل به «رصد فرصت‌ها» بروید و 10004352 را جست‌وجو کنید. از مسئول جذب بپرسید آیا پیش از PESCI هم برای مصاحبه و معرفی سوپروایزر اقدام می‌کنند؟'
+ ].join('\n\n');
+ return '📍 '+opportunityText(edition)+'\n\nبرای بررسی شرایط و مکاتبه، در پنل به «رصد فرصت‌ها» بروید.';
+}
+async function publicQueue(env,row,now){
+ const sent=await all(env.GOOGLE_DB,"SELECT event_key FROM telegram_notification_receipts WHERE owner_id=? AND event_key GLOB 'opportunity:*' AND created_at>=? LIMIT 200",row.owner_id,now-8*86400000);
+ const excluded=sent.map(r=>r.event_key.slice('opportunity:'.length));
+ const since=new Date(Math.max(Date.parse(row.enabled_since),now-7*86400000)).toISOString();
+ const date=new Date(now).toISOString();
+ const gp=gpTitleSql(),arash=row.profile_id==='arash';
+ const priority=arash?`CASE
+  WHEN lower(title) GLOB '*nurs*' OR lower(title) GLOB '*manager*' OR lower(title) GLOB '*reception*' THEN 5
+  WHEN json_valid(data) AND json_extract(data,'$.kind')='employment_register' THEN 4
+  WHEN (${gp.sql}) THEN CASE
+   WHEN lower(data) LIKE '%no visa sponsorship%' OR lower(data) LIKE '%no level 1 supervision%' OR lower(data) LIKE '%level 2 or above%' THEN 4
+   WHEN trust='official' AND lower(data) LIKE '%level 1%' AND lower(data) LIKE '%visa sponsorship%' AND lower(data) LIKE '%overseas%' THEN 0
+   WHEN lower(data) LIKE '%level 1%' OR lower(data) LIKE '%pesci%' THEN 1 ELSE 2 END
+  ELSE 3 END,first_seen_at DESC`:'first_seen_at';
+ const rows=await all(env.OPPORTUNITY_DB,`SELECT * FROM opportunity_editions
+  WHERE first_seen_at>=? AND first_seen_at<=? AND status IN ('open','unknown')
+  AND (closing_at IS NULL OR closing_at>?) AND (published_at IS NULL OR published_at<=?)
+  AND id NOT IN (SELECT value FROM json_each(?))
+  AND (?<>'arash' OR opportunity_type='job')
+  AND ((country='AU' AND profile_scope='both') OR (?='amir' AND country='IT' AND profile_scope='amir'))
+  ORDER BY ${priority},id LIMIT 10`,since,date,date,date,JSON.stringify(excluded),row.profile_id,row.profile_id,
+  ...(arash?gp.aliases:[]));
+ return rows;
+}
 export async function dispatchTelegramNotifications(env,fetcher=fetch,now=Date.now()){
  if(!env.TELEGRAM_BOT_TOKEN||!env.TELEGRAM_WEBHOOK_SECRET)return {configured:false,attempted:0};
  try{config(env);}catch{return {configured:false,attempted:0};}if(!env.OPPORTUNITY_DB)return {configured:true,attempted:0,status:'public_sources_missing'};
  const publicLimit=row=>env.MAIL_OPPORTUNITY_ALERTS_ENABLED==='true'&&row.profile_id==='arash'?DAILY_LIMIT-3:DAILY_LIMIT;
  const accounts=(await all(env.GOOGLE_DB,'SELECT a.*,(SELECT count(*) FROM telegram_notification_receipts r WHERE r.owner_id=a.owner_id AND r.created_day=?) AS today_count FROM telegram_accounts a WHERE a.enabled=1 AND a.enabled_since IS NOT NULL ORDER BY COALESCE(a.last_dispatch_at,0),a.owner_id LIMIT 2',createdDay(now))).filter(row=>['amir','arash'].includes(row.profile_id)&&row.today_count<publicLimit(row)&&!telegramQuiet(row,now));
  const queues=[];let membershipSkipped=0;
- for(const row of accounts){if(!(await checkAutomationMembership(env,row.owner_id,row.profile_id,fetcher)).active){membershipSkipped++;continue;}const sent=await all(env.GOOGLE_DB,"SELECT event_key FROM telegram_notification_receipts WHERE owner_id=? AND event_key GLOB 'opportunity:*' AND created_at>=? LIMIT 200",row.owner_id,now-8*86400000);const excluded=sent.map(r=>r.event_key.slice('opportunity:'.length));const since=new Date(Math.max(Date.parse(row.enabled_since),now-7*86400000)).toISOString();const editions=await all(env.OPPORTUNITY_DB,"SELECT * FROM opportunity_editions WHERE first_seen_at>=? AND first_seen_at<=? AND status NOT IN ('closed','source_removed') AND (closing_at IS NULL OR closing_at>?) AND (published_at IS NULL OR published_at<=?) AND id NOT IN (SELECT value FROM json_each(?)) AND (?<>'arash' OR opportunity_type='job') AND ((country='AU' AND profile_scope='both') OR (?='amir' AND country='IT' AND profile_scope='amir')) ORDER BY first_seen_at,id LIMIT 10",since,new Date(now).toISOString(),new Date(now).toISOString(),new Date(now).toISOString(),JSON.stringify(excluded),row.profile_id,row.profile_id);queues.push({row,editions});}
+ for(const row of accounts){
+  if(!(await checkAutomationMembership(env,row.owner_id,row.profile_id,fetcher)).active){membershipSkipped++;continue;}
+  queues.push({row,editions:await publicQueue(env,row,now)});
+ }
  let attempted=0,claimChecks=0;const receipts=[],touched=new Set();
- for(let pass=0;pass<10&&claimChecks<GLOBAL_RUN_LIMIT;pass++)for(const queue of queues){if(claimChecks>=GLOBAL_RUN_LIMIT)break;const edition=queue.editions[pass];if(!edition)continue;claimChecks++;const receipt=await claim(env,queue.row,'opportunity:'+edition.id,'opportunity',now,publicLimit(queue.row));if(!receipt)continue;attempted++;receipts.push(await sendClaim(env,queue.row,receipt,opportunityText(edition),fetcher,true,queue.row.profile_id==='arash'?CAREER_PANEL_URL:null,'بازکردن پنل کاریابی'));touched.add(queue.row.owner_id);}
+ for(let pass=0;pass<10&&claimChecks<GLOBAL_RUN_LIMIT;pass++)for(const queue of queues){if(claimChecks>=GLOBAL_RUN_LIMIT)break;const edition=queue.editions[pass];if(!edition)continue;claimChecks++;const receipt=await claim(env,queue.row,'opportunity:'+edition.id,'opportunity',now,publicLimit(queue.row));if(!receipt)continue;attempted++;receipts.push(await sendClaim(env,queue.row,receipt,queue.row.profile_id==='arash'?careerAlert(edition):opportunityText(edition),fetcher,true,queue.row.profile_id==='arash'?CAREER_PANEL_URL:null,'بازکردن پنل کاریابی'));touched.add(queue.row.owner_id);}
  for(const id of touched)await stmt(env.GOOGLE_DB,'UPDATE telegram_accounts SET last_dispatch_at=? WHERE owner_id=?',now,id).run();
  return {configured:true,attempted,receipts,membershipSkipped,scope:'new_public_opportunities_only'};
 }

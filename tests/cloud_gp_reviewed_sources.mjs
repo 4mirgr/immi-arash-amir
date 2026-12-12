@@ -21,7 +21,7 @@ function fixture(position){
  const binding={prepare(sql){return{bind(...args){const st=db.prepare(sql);return{async first(){return st.get(...args)||null;},async all(){return{results:st.all(...args)};},async run(){return{success:true,meta:st.run(...args)};},_run(){return st.run(...args);}};}};},async batch(items){db.exec('BEGIN');try{for(const item of items)item._run();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}};return{db,env:{OPPORTUNITY_DB:binding}};
 }
 test('only reviewed successful collector HTTP pages activate; unavailable restriction source stays manual',()=>{
- assert.equal(active.length,14);assert.equal(new Set(defs.map(s=>s.id)).size,defs.length);assert.equal(defs.find(s=>s.id==='reviewed-ararat-level1-restriction').executable,false);
+ assert.equal(active.length,15);assert.equal(new Set(defs.map(s=>s.id)).size,defs.length);assert.equal(defs.find(s=>s.id==='reviewed-ararat-level1-restriction').executable,false);
  for(const source of defs){assert.equal(new URL(source.feedUrl).protocol,'https:');assert.deepEqual(source.allowedHosts,[new URL(source.feedUrl).hostname]);assert(source.reason);assert.equal(source.evidenceQuotes,undefined);assert.equal(source.publishedContacts,undefined);assert(SOURCE_REGISTRY.some(s=>s.id===source.id));}
 });
 test('new first-party and workforce pages retain real text, contacts and uncertainty instead of making offers',async()=>{
@@ -197,4 +197,17 @@ test('an HTTP 200 closure notice replaces the existing edition status without in
 test('unavailable, redirected, HTML or excessive-delay robots receipts never fetch a page',async()=>{
  const start=allActive.findIndex(s=>s.id===active[0].id);
  for(const response of [()=>new Response('Denied',{status:403}),()=>new Response(null,{status:302,headers:{Location:'https://evil.invalid'}}),()=>new Response('<html>Bot check</html>'),()=>new Response('User-agent: *\nCrawl-delay: 31')]){const f=fixture(start),calls=[];const receipt=await collectRegisteredSources(f.env,async url=>{calls.push(url);assert(url.endsWith('/robots.txt'));return response();});assert.equal(calls.length,3);assert.equal(receipt.imported,0);assert(receipt.sources.every(s=>s.status==='failed'));}
+});
+
+test('HWQ Cunnamulla preserves the vacancy reference and conditional overseas terms without claiming a named clinic',()=>{
+ const source=active.find(item=>item.id==='reviewed-hwq-cunnamulla-10004352');
+ const listing=html('<h1>General Practitioner | VR or Non VR | Cunnamulla QLD (10004352)</h1><p>JOB -10004352</p><p>Brisbane office office@example.invalid</p><h2>Position Highlights</h2><p>General Practitioners are invited to enquire about Level 1 supervision subject to approvals. Visa sponsorship may be available to suitable candidates overseas, subject to eligibility.</p><p>For more information contact recruitment@example.invalid.</p><p>APPLY NOW!</p><p>Unrelated other@example.invalid</p>');
+ const [row]=normalize(source,listing);
+ assert.match(row.fullText,/subject to eligibility/);
+ assert.doesNotMatch(row.fullText,/office@|other@/);
+ assert.equal(row.closingAt,null);
+ assert.equal(row.supervision,undefined);
+ assert.throws(()=>normalize(source,listing.replace('JOB -10004352','JOB -10004353')));
+ assert.throws(()=>normalize(source,listing.replace('APPLY NOW!','')));
+ assert.equal(normalize(source,listing.replace('APPLY NOW!','This job has expired.'))[0].status,'closed');
 });

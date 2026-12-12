@@ -1,3 +1,4 @@
+import {isClinicalFeedTitle,isReserveTitle} from './gp-feed-titles.mjs';
 import {CHN_GP_SOURCE_DEFINITIONS,normalizeChnGpSourceRecords,ChnGpSourceError} from './chn-gp-source-adapter.mjs';
 import {planSourceRotation} from './source-rotation.mjs';
 // Public, fixed publisher feeds only. No user-supplied endpoints or private integrations.
@@ -48,12 +49,12 @@ function pageup(source,body){
   let relevant;
   if(source.adapter==='pageup_medical'){
    const categories=Array.isArray(row.CategoryList)?row.CategoryList:String(row.Categories||'').split(',');
-   relevant=categories.some(c=>/(?:^|\|)medical$/i.test(String(c).trim()))&&/\b(general practitioner|medical officers?|medical practitioner|registrars?|consultant|junior doctors?|staff specialist|visiting medical specialist|physician|psychiatrist|surgeon|surgical fellow)\b/i.test(title)&&!/\b(veterinar|nurs(?:e|ing)|midwif|radiograph|physiotherap|sonograph|therapist|human resources|medical officer unit|team leader|roster support)\b/i.test(title);
+   relevant=categories.some(c=>/(?:^|\|)medical$/i.test(String(c).trim()))&&isClinicalFeedTitle(title,/\b(medical officers?|medical practitioner|registrars?|consultant|junior doctors?|staff specialist|visiting medical specialist|physician|psychiatrist|surgeon|surgical fellow)\b/i.test(title))&&!/\b(veterinar|nurs(?:e|ing)|midwif|radiograph|physiotherap|sonograph|therapist|human resources|medical officer unit|team leader|roster support)\b/i.test(title);
   }else relevant=HEALTH.test(title+' '+plainJobText(row.Brand))&&/research|lecturer|professor|PhD|scholarship|academic/i.test(title)&&!/\b(nurs(?:e|ing)|midwifery|physiotherap|technical|engagement officer|program manager|project officer|executive assistant|administrative)\b/i.test(title);
   if(!relevant)continue;
   const publishedAt=pageUpDate(row.OpeningDateUtc),closingAt=pageUpDate(row.ClosingDateUtc);
   if((row.OpeningDateUtc&&!publishedAt)||(row.ClosingDateUtc&&!closingAt))fail('invalid_source_date');
-  records.push({externalId:row.Id,title,url:`https://careers.pageuppeople.com/${source.tenant}/${source.channel||'cw'}/en/job/${row.Id}`,organization:source.adapter==='pageup_medical'?plainJobText(row.Brand,300)||source.organizationName:source.organizationName,organizationDomain:source.organizationDomain||(source.adapter==='pageup_medical'?'tas.gov.au':'monash.edu'),publishedAt,closingAt,summary:plainJobText(row.Summary,2500),fullText:plainJobText(row.Overview,16000),location:plainJobText(row.Locations,500),city:plainJobText(row.SiteSuburb,200),opportunityType:source.adapter==='pageup_medical'?'job':opportunityType(title),kind:/employment register|expression(?:s)? of interest|talent (?:pool|register)|\(pool\)/i.test(title)?'employment_register':'vacancy'});
+  records.push({externalId:row.Id,title,url:`https://careers.pageuppeople.com/${source.tenant}/${source.channel||'cw'}/en/job/${row.Id}`,organization:source.adapter==='pageup_medical'?plainJobText(row.Brand,300)||source.organizationName:source.organizationName,organizationDomain:source.organizationDomain||(source.adapter==='pageup_medical'?'tas.gov.au':'monash.edu'),publishedAt,closingAt,summary:plainJobText(row.Summary,2500),fullText:plainJobText(row.Overview,16000),location:plainJobText(row.Locations,500),city:plainJobText(row.SiteSuburb,200),opportunityType:source.adapter==='pageup_medical'?'job':opportunityType(title),kind:(source.adapter==='pageup_medical'?isReserveTitle(title):/employment register|expression(?:s)? of interest|talent (?:pool|register)|\(pool\)/i.test(title))?'employment_register':'vacancy'});
  }
  return records;
 }
@@ -81,11 +82,11 @@ function ntPublicSearch(source,body){
   if(!row||!Number.isSafeInteger(row.rtfId)||row.rtfId<=0||typeof row.jobTitle!=='string')fail('invalid_source_identity');
   if(row.agency!=='Department of Health'||row.isCanceled===true||/cancelled|canceled/i.test(String(row.closingDate||'')))continue;
   const title=plainJobText(row.jobTitle,500);
-  if(!/medical officer|registrar|consultant|general practitioner|staff specialist|medicine specialist|care specialist|geriatrician|paediatric.*ologist|advanced trainee|clinical director|head of department/i.test(title)||/nurs(?:e|ing)|midwif|technolog|coordinator|poisons officer|dental|dentist/i.test(title))continue;
+  if(!isClinicalFeedTitle(title,/medical officer|registrar|consultant|staff specialist|medicine specialist|care specialist|geriatrician|paediatric.*ologist|advanced trainee|clinical director|head of department/i.test(title))||/nurs(?:e|ing)|midwif|technolog|coordinator|poisons officer|dental|dentist/i.test(title))continue;
   const publishedAt=pageUpDate(row.dateAdded),sourceClosing=pageUpDate(row.closingDateAsDateTime);if((row.dateAdded&&!publishedAt)||(row.closingDateAsDateTime&&!sourceClosing))fail('invalid_source_date');
   // NT publishes a display date plus a midnight date-value, not a verified exact cutoff.
   const closingAt=null,advertisedClose=plainJobText(row.closingDate,100);
-  result.push({externalId:String(row.rtfId),title,url:'https://jobs.nt.gov.au/Home/JobDetails?rtfId='+row.rtfId,organization:source.organizationName,organizationDomain:source.organizationDomain,state:source.state,publishedAt,closingAt,summary:plainJobText(row.primaryObjective,2500),fullText:plainJobText([row.primaryObjective,row.specialInstructions,row.contactPerson,advertisedClose?'Advertised closing date: '+advertisedClose+' (publisher display; exact cutoff/time zone not verified).':''].filter(Boolean).join('\n'),16000),location:plainJobText(row.locations,500),opportunityType:'job',kind:!row.closingDateAsDateTime&&row.RecruitmentProgramId>1?'employment_register':'vacancy'});
+  result.push({externalId:String(row.rtfId),title,url:'https://jobs.nt.gov.au/Home/JobDetails?rtfId='+row.rtfId,organization:source.organizationName,organizationDomain:source.organizationDomain,state:source.state,publishedAt,closingAt,summary:plainJobText(row.primaryObjective,2500),fullText:plainJobText([row.primaryObjective,row.specialInstructions,row.contactPerson,advertisedClose?'Advertised closing date: '+advertisedClose+' (publisher display; exact cutoff/time zone not verified).':''].filter(Boolean).join('\n'),16000),location:plainJobText(row.locations,500),opportunityType:'job',kind:isReserveTitle(title)||(!row.closingDateAsDateTime&&row.RecruitmentProgramId>1)?'employment_register':'vacancy'});
  }
  return result;
 }
@@ -153,8 +154,10 @@ async function collectOne(db,source,fetcher,remaining,now){
   validateSourceUrl(source.feedUrl,source);
   if(source.requiresRobots)await reviewedRobots(source,fetcher);
   const headers={Accept:['bologna_rss','rural_ntphn_rss'].includes(source.adapter)?'application/rss+xml, application/xml':(['careerpages_public_html','rural_people_html','rural_ochre_html'].includes(source.adapter)||source.adapter.startsWith('italy_')||source.adapter.startsWith('au_')||source.adapter.startsWith('gp_'))?'text/html':'application/json','User-Agent':source.requiresRobots?'MasirUniversityDiscovery/1.0':'MasirPublicSourceCollector/1.0'};
-  // Partial snapshots must fetch their next segment even when publisher ETag is unchanged.
-  if(source.requestMethod!=='POST'&&!claim.record_cursor&&claim.etag&&claim.etag.length<1000&&!/[\r\n]/.test(claim.etag))headers['If-None-Match']=claim.etag;
+  // Ask for 304 only when that response can renew a complete, successful read.
+  // After a transient failure an unchanged publisher must return a fresh body.
+  const canRevalidate=Number.isFinite(claim.last_success_at)&&['updated','not_modified'].includes(claim.status)&&!claim.partial&&!claim.record_cursor;
+  if(source.requestMethod!=='POST'&&canRevalidate&&claim.etag&&claim.etag.length<1000&&!/[\r\n]/.test(claim.etag))headers['If-None-Match']=claim.etag;
   let response;try{response=await fetcher(source.feedUrl,{headers:{...headers,...(source.requestMethod==='POST'?{'Content-Type':'application/json'}:{})},...(source.requestMethod==='POST'?{method:'POST',body:JSON.stringify(source.requestBody)}:{}),redirect:'manual',signal:AbortSignal.timeout(15000)});}catch{fail('source_unavailable');}
   if(response.redirected||(response.status>=300&&response.status<400&&response.status!==304))fail('source_redirect_rejected');
   if(response.url&&response.url!==source.feedUrl)fail('source_redirect_rejected');
@@ -162,7 +165,7 @@ async function collectOne(db,source,fetcher,remaining,now){
    // A 304 confirms only the body identified by the ETag we actually sent.
    // Match the prior successful observation timestamp rather than renewing every
    // record ever seen at this source (removed and historical editions stay old).
-   if(!headers['If-None-Match']||!Number.isFinite(claim.last_success_at)||!['updated','not_modified'].includes(claim.status)||claim.partial||claim.record_cursor)fail('source_unexpected_not_modified');
+   if(!canRevalidate||!headers['If-None-Match'])fail('source_unexpected_not_modified');
    if(source.adapter==='au_funding_catalog_html'){
     const prior=await first(db,'SELECT source_id FROM au_funding_pages WHERE source_id=?',source.id);
     if(!prior)fail('funding_snapshot_missing');
@@ -188,7 +191,9 @@ async function collectOne(db,source,fetcher,remaining,now){
   const selected=records.slice(start,start+Math.min(PER_SOURCE,remaining));
   const partial=start+selected.length<records.length, nextCursor=partial?start+selected.length:0;
   const imported=await upsertOpportunityBatch(db,source,selected,now);
-  let etag=response.headers.get('etag');if(!etag||etag.length>=1000||/[\r\n]/.test(etag))etag=null;
+  // A 304 renews only rows written at last_success_at. When different slices
+  // have different timestamps, the next cycle must revisit the whole list.
+  let etag=partial||start>0?null:response.headers.get('etag');if(!etag||etag.length>=1000||/[\r\n]/.test(etag))etag=null;
   await run(db,"UPDATE registered_source_checks SET status='updated',etag=?,last_success_at=?,next_check_at=?,last_error_code=NULL,imported_records=?,record_cursor=?,partial=? WHERE source_id=? AND lock_token=?",etag,now,now+(partial?15*60*1000:SUCCESS_COOLDOWN),selected.length,nextCursor,Number(partial),source.id,lock);
   return {...imported,sourceId:source.id,status:'updated',imported:selected.length,matchingRecords:records.length,partial,nextCursor};
  }catch(error){const code=error instanceof SourceError||error instanceof ReviewedGpSourceError||error instanceof FundingSourceError||error instanceof ChnGpSourceError?error.code:'collector_failed';await run(db,"UPDATE registered_source_checks SET status='failed',last_error_code=?,next_check_at=? WHERE source_id=? AND lock_token=?",code,now+FAILURE_COOLDOWN,source.id,lock);return {sourceId:source.id,status:'failed',error:code,imported:0};}

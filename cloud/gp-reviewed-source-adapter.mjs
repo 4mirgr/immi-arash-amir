@@ -33,13 +33,21 @@ export function normalizeReviewedGpSourceRecords(input,body){
   if(start<0||contact<0||end<contact||!content.slice(contact,end).includes(source.organizationName))fail('reviewed_gp_job_section_missing');
   content=content.slice(start,end);
  }
+ const hwqCunnamulla=source.id==='reviewed-hwq-cunnamulla-10004352';
+ if(hwqCunnamulla){
+  // Do not attribute the Brisbane office or other roles in the page footer to this clinic.
+  const start=content.search(/^Position Highlights:?$/im),end=content.indexOf('APPLY NOW!',start);
+  const identity=content.slice(0,start);
+  if(start<0||!/^General Practitioner[^\n]*Cunnamulla[^\n]*10004352/im.test(identity)||!/^JOB\s*[-–]\s*10004352$/im.test(identity)||(!closed&&end<0))fail('reviewed_gp_job_section_missing');
+  content=content.slice(start,end<0?content.length:end);
+ }
  const scopedContent=reviewedGpRecruitmentText(source.feedUrl,content);
  if(!scopedContent)fail('reviewed_gp_job_section_missing');
  const contactBody=scopedContent===content?body:reviewedGpRecruitmentMarkup(source.feedUrl,withoutHiddenMarkup(body));
  content=scopedContent;
  const hiringLanguage=/\b(?:career|employment|recruit|hiring|vacanc|supervis|training|mentorship|interest|PESCI)\w*/i.test(content)||/\b(?:looking for|seeking)\s+(?:enthusiastic\s+)?(?:general practitioners?|GPs?)\b/i.test(content);
  if(content.length<120||!/\b(?:GPs?|general practi(?:ce|tioners?)|medical practitioners?)\b/i.test(content)||!hiringLanguage)fail('reviewed_gp_recruitment_not_found');
- const evidence=extractPublicContacts(source.id==='reviewed-hwq-wembley-level1'?{text:content,sourceURL:source.feedUrl}:{html:contactBody,sourceURL:source.feedUrl});
+ const evidence=extractPublicContacts(hwqCunnamulla||source.id==='reviewed-hwq-wembley-level1'?{text:content,sourceURL:source.feedUrl}:{html:contactBody,sourceURL:source.feedUrl});
  const contacts=evidence.contacts.filter(contact=>['email','phone','website'].includes(contact.type)&&['application','organization_general','unknown'].includes(contact.contactRole));
  const appendix=contacts.slice(0,12).map(contact=>'Published '+contact.contactRole+' '+contact.type+': '+contact.value+' — '+contact.quote).join('\n');
  const fullText=(content+(appendix?'\n'+appendix:'')).slice(0,20000);

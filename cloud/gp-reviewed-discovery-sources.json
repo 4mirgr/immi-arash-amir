@@ -836,5 +836,30 @@
     "directHttpStatus": 200,
     "collectorUserAgentHttpStatus": 200,
     "activationAllowed": true
+  },
+  {
+    "id": "reviewed-hwq-cunnamulla-10004352",
+    "name": "Health Workforce Queensland — Cunnamulla GP 10004352",
+    "country": "AU",
+    "state": "QLD",
+    "profileScope": "both",
+    "trust": "official",
+    "feedUrl": "https://www.healthworkforce.com.au/job/general-practitioner-vr-or-non-vr-cunnamulla-qld-10004352-691073",
+    "allowedHosts": [
+      "www.healthworkforce.com.au"
+    ],
+    "organizationName": "Health Workforce Queensland (recruitment publisher)",
+    "organizationDomain": "healthworkforce.com.au",
+    "location": "Cunnamulla, QLD",
+    "title": "General Practitioner — Cunnamulla, QLD (VR or non-VR) — 10004352",
+    "kind": "vacancy",
+    "reviewedAt": "2026-12-12",
+    "limitations": [
+      "Recruitment contact is the workforce agency. Employer identity, offshore visa sponsorship and individual Level 1 approval must be confirmed. Proposed opening is not a closing date."
+    ],
+    "directHttpStatus": 200,
+    "collectorUserAgentHttpStatus": 200,
+    "activationAllowed": true,
+    "portalUrl": "https://www.healthworkforce.com.au/job/general-practitioner-vr-or-non-vr-cunnamulla-qld-10004352-691073"
   }
 ]

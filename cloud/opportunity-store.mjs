@@ -158,6 +158,12 @@ export async function ingestLegacyTasmania(db, at=Date.now()) {
   const rows=await all(db,'SELECT data,status FROM job_opportunities WHERE source_id=?','tas-pageup-759');
   return upsertOpportunityBatch(db,TAS_V2_SOURCE,rows.map(row=>{const item=JSON.parse(row.data);return {...item,status:row.status,externalId:item.id.replace(/^job_tas_/,''),country:'AU'};}),at);
 }
+// Shared by opportunity search and the public Telegram queue, before pagination.
+export function gpTitleSql(){
+ const aliases=['general practitioner','general practice','rural generalist','family physician','family doctor','primary care physician'];
+ const words=['gp','gps'].map(term=>"lower(' '||title||' ') GLOB '*[^a-z0-9]"+term+"[^a-z0-9]*'");
+ return {sql:aliases.map(()=>"instr(lower(title),?)>0").concat(words).join(' OR '),aliases};
+}
 function match(item,profile) {
   const title=item.title.toLowerCase(),reasons=[];let score=0;
   const desired=profile==='arash'?/\b(general practitioner|medical officer|medical practitioner)\b/:/\b(general medicine|internal medicine|medical registrar|physician|geriatric medicine)\b/;
@@ -188,8 +194,7 @@ function whereFor(f,profile,now) {
   if(f.organizationId){clauses.push('organization_id=?');args.push(f.organizationId);}
   if(f.types.length){clauses.push('opportunity_type IN ('+f.types.map(()=>'?').join(',')+')');args.push(...f.types);}
   if(f.clinicalFocus!=='all'){
-    const gpTitleAliases=['general practitioner','general practice','rural generalist','family physician','family doctor','primary care physician'];
-    const gp=gpTitleAliases.map(()=>"instr(lower(title),?)>0").concat("lower(' '||title||' ') GLOB '*[^a-z0-9]gp[^a-z0-9]*'").join(' OR ');
+    const {sql:gp,aliases:gpTitleAliases}=gpTitleSql();
     const medical=f.clinicalFocus==='medical'?" OR instr(lower(title),'medical officer')>0 OR instr(lower(title),'medical practitioner')>0":"";
     clauses.push("country='AU' AND opportunity_type='job' AND ("+gp+medical+") AND instr(lower(title),'nurs')=0 AND instr(lower(title),'manager')=0 AND instr(lower(title),'reception')=0");
     args.push(...gpTitleAliases);

@@ -1,6 +1,8 @@
 # Start here: project handoff
 
-Updated 2026-12-09 UTC. This recovery guide records project rules, architecture, public research and release evidence. Retrieve private state through each owner's authorized storage.
+Updated 2026-12-12 UTC. This recovery guide records project rules, architecture, public research and release evidence. Retrieve private state through each owner's authorized storage.
+
+The [December 12 GP source audit](AUDIT-2026-12-12.fa.md) covers the restored Canberra board, the Cunnamulla workforce listing, recovery after failed source reads, GP title aliases and prioritised public job notifications. The app frontend is unchanged.
 
 The [December 9 career coverage audit](AUDIT-2026-12-09.fa.md) records Arash's Gmail consent interruption, the use of LinkedIn and SEEK alert cards, the local GP and backup-opportunity coverage, and the recurring Telegram panel digest.
 

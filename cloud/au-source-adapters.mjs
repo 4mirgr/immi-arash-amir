@@ -1,3 +1,4 @@
+import {isClinicalFeedTitle,isReserveTitle} from './gp-feed-titles.mjs';
 // Fixed first-party public recruitment pages; no applications, sessions or private APIs.
 import {plainJobText} from './job-opportunities.mjs';
 export const AU_SOURCE_DEFINITIONS=Object.freeze([
@@ -6,11 +7,11 @@ export const AU_SOURCE_DEFINITIONS=Object.freeze([
 ].map(Object.freeze));
 const sources=new Map(AU_SOURCE_DEFINITIONS.map(s=>[s.id,s]));
 const plain=(value,max=20000)=>plainJobText(value,max);
-const clinical=/\b(?:general practitioner|rural generalist|medical officer|medical practitioner|medical superintendent|registrar|house officer|staff specialist|provisional fellow|advanced trainee|physician)\b/i;
+const clinical=/\b(?:medical officer|medical practitioner|medical superintendent|registrar|house officer|staff specialist|provisional fellow|advanced trainee|physician)\b/i;
 const excluded=/\b(?:nurs(?:e|ing)|dent(?:al|ist)|physiotherap|social worker|administrat|reception|practice manager)\b/i;
 function fail(code){const error=new Error(code);error.code=code;throw error;}
 function safeUrl(value,source){let u;try{u=new URL(value,source.feedUrl);}catch{fail('invalid_au_source_url');}if(u.protocol!=='https:'||u.username||u.password||u.port||u.hash||!source.allowedHosts.includes(u.hostname))fail('invalid_au_source_url');return u;}
-function base(source,id,title,url,extra={}){return {externalId:id,title,url,country:'AU',state:source.state,organization:source.organizationName,organizationDomain:source.organizationDomain,opportunityType:'job',kind:/expression(?:s)? of interest|talent pool|employment register/i.test(title)?'employment_register':'vacancy',publishedAt:null,closingAt:null,...extra};}
+function base(source,id,title,url,extra={}){return {externalId:id,title,url,country:'AU',state:source.state,organization:source.organizationName,organizationDomain:source.organizationDomain,opportunityType:'job',kind:isReserveTitle(title)?'employment_register':'vacancy',publishedAt:null,closingAt:null,...extra};}
 function qld(source,body){
  const area=body.match(/<ol\b[^>]*class=["'][^"']*\bsearch-results\s+jobs\b[^"']*["'][^>]*>([\s\S]*?)<\/ol>/i)?.[1];
  if(area==null)fail('invalid_au_source_html');
@@ -22,7 +23,7 @@ function qld(source,body){
   const title=plain(anchor[2],500),u=safeUrl(anchor[1].replaceAll('&amp;','&'),source);
   const id=u.searchParams.get('in_jnCounter');
   if(u.pathname!=='/jobtools/jncustomsearch.viewFullSingle'||u.searchParams.get('in_organid')!=='14904'||!/^\d{1,20}$/.test(id||'')||[...u.searchParams.keys()].some(k=>!['in_organid','in_jnCounter','in_orderby'].includes(k)))fail('invalid_au_source_identity');
-  if(!clinical.test(title)||excluded.test(title))continue;
+  if(!isClinicalFeedTitle(title,clinical.test(title))||excluded.test(title))continue;
   const close=card.match(/<time\b[^>]*class=["'][^"']*date-closes[^"']*["'][^>]*datetime=["']([^"']+)["'][^>]*>([\s\S]*?)<\/time>/i);
   let closingAt=null;
   if(close&&!/ongoing/i.test(plain(close[2]))){if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/.test(close[1])||!Number.isFinite(Date.parse(close[1]))||new Date(Date.parse(close[1].slice(0,10)+'T00:00:00Z')).toISOString().slice(0,10)!==close[1].slice(0,10))fail('invalid_au_source_date');closingAt=new Date(close[1]).toISOString();}
@@ -41,7 +42,7 @@ function nsw(source,body){
   const anchor=card.match(/<a\b(?=[^>]*\bclass=["'][^"']*\bjob_link\b)[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);if(!anchor)fail('invalid_au_source_identity');
   const u=safeUrl(anchor[1].replaceAll('&amp;','&'),source),id=u.pathname.match(/^\/JMO-ex\/jobs\/[a-z0-9-]+-(\d+)$/)?.[1];
   if(!id||u.search)fail('invalid_au_source_identity');
-  const title=plain(anchor[2],500);if(!clinical.test(title)||excluded.test(title))continue;
+  const title=plain(anchor[2],500);if(!isClinicalFeedTitle(title,clinical.test(title))||excluded.test(title))continue;
   const summary=plain(card.match(/<p\b[^>]*class=["'][^"']*\bjlr_description\b[^"']*["'][^>]*>([\s\S]*?)<\/p>/i)?.[1],3000);
   const location=plain(card.match(/<p\b[^>]*class=["'][^"']*\bjlr_location\b[^"']*["'][^>]*>([\s\S]*?)<\/p>/i)?.[1],500);
   const company=plain(card.match(/<p\b[^>]*class=["'][^"']*\bjlr_company_field\b[^"']*["'][^>]*>[\s\S]*?<span\b[^>]*class=["'][^"']*\bjlr_value\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i)?.[1],300);
