@@ -2,13 +2,13 @@
 // page is evidence of its published wording, not an accepted job or supervision.
 import {readQueuedPage,PUBLIC_PAGE_REQUEST_LIMIT} from './public-page-worker.mjs';
 import {buildClinicResearchContext,selectClinicResearchLinks,extractClinicResearchStatements,clinicResearchPageKind} from './clinic-research-context.mjs';
-import {prepareMailOpportunityDraft,MAIL_OPPORTUNITY_NEW_SOURCE_SQL} from './mail-opportunities.mjs';
+import {recoverLinkedInSearchLead,prepareMailOpportunityDraft,MAIL_OPPORTUNITY_NEW_SOURCE_SQL} from './mail-opportunities.mjs';
 import {hasOptionalTable} from './optional-table.mjs';
 import {checkAutomationMembership} from './automation-membership.mjs';
 import {assessOpportunityFit} from './opportunity-fit.mjs';
 import {assessMailOutreachEvidence,assessGeneralMailOutreachEvidence,MAIL_LEAD_DISCOVERY_VERSION,MAIL_PUBLIC_EVIDENCE_MAX_AGE,mailLeadPublicURL,mailEmployerPublicURL,mailPublicEmployerHints,isMailEmploymentBoard,mailPageNamesEmployer,mailEmployerIdentityEvidence,normalizeMailClinicName,resolveOwnedMailClinicSource,selectMailEmployerLinks,discoverMailClinicSocialLinks,upsertOwnedMailClinicEvidence} from './mail-lead-discovery.mjs';
 import {applyOwnedMailClinicBankProof} from './mail-clinic-bank-proof.mjs';
-import {discoverMailEmployerSearch,mailEmployerSearchName} from './mail-lead-search.mjs';
+import {mailEmployerSearchQuery,discoverMailEmployerSearch,mailEmployerSearchName} from './mail-lead-search.mjs';
 import {isMailTrackingSourceURL,publishedGPEmployerName,publicGPHeadlineMatchesPage} from './mail-public-job-headline.mjs';
 
 const DAY=86400000,LEASE_MS=6*60000;
@@ -245,6 +245,12 @@ export async function dispatchMailOpportunityResearch(env,{fetcher=fetch,now=Dat
   return {attempted:1,status:finalStatus,publicRequests:PUBLIC_PAGE_REQUEST_LIMIT-budget.remaining,contacts:publicContacts,draftReady:prepared,...(code?{code}:{})};
  };
  try{
+  const missingLocation=env.MAIL_LEAD_SEARCH_ENABLED==='true'&&candidate.sourceKind==='linkedin_alert'&&!candidate.clinicName&&!mailEmployerSearchQuery(candidate);
+  if(missingLocation&&candidate.sourceUrl===row.source_url&&candidate.gmailId===row.gmail_id&&await hasOptionalTable(db,'google_mail_messages')){
+   const cached=await first(db,'SELECT data FROM google_mail_messages WHERE owner_id=? AND google_sub=? AND gmail_id=? AND thread_id=?',context.userId,context.googleSubject,row.gmail_id,row.thread_id);
+   const lead=cached&&await recoverLinkedInSearchLead(parse(cached.data),candidate);
+   if(lead)candidate.publicJobLead=lead;
+  }
   const hints=prioritize(mailPublicEmployerHints(candidate,now)),leadName=mailEmployerSearchName(candidate)||hints.find(item=>item.clinicName)?.clinicName||'';
   let url=mailResearchURL(row.source_url||candidate.sourceUrl),bank=null;
   if(url&&isMailTrackingSourceURL(url))url=null;

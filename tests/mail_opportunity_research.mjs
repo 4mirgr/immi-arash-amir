@@ -536,3 +536,33 @@ test('actual dispatch may search a clinic name derived only after a fresh public
  };
  const result=await dispatch(f.env,{...f.options,fetcher});assert.equal(result.draftReady,true);assert.equal(queries.length,1);assert.equal(result.publicRequests,6);const data=JSON.parse(f.db.prepare('SELECT data_json FROM private_mail_opportunities').get().data_json);assert.equal(data.clinicName,clinic);assert(hasFreshMailPublicEmployerEvidence(data,{now:NOW}));
 });
+
+test('older private LinkedIn digests recover a suburb only from the same owner, Google identity, thread, fingerprint and selected job',async()=>{
+ for(const mode of ['same','owner','subject','thread','changed','ambiguous','unknown','foreign','unrelated','missing-cache']){
+  const f=fixture(),source='https://www.linkedin.com/jobs/view/12345/',title='General Practitioner';
+  f.env.MAIL_LEAD_SEARCH_ENABLED='true';f.env.TAVILY_API_KEY='SYNTHETIC_NOT_A_REAL_SEARCH_KEY';
+  const firstURL='https://www.linkedin.com/jobs/view/98765/';
+  const location=mode==='unknown'?'Private Town, VIC':mode==='foreign'?'Tecoma, VIC, United Kingdom':'Tecoma, VIC';
+  const card=(place,url)=>[title,'Synthetic practice',place,'Top applicant','View job: '+url].join('\n');
+  const message={id:'mail-1',threadId:'thread-1',from:'Jobs <jobs@linkedin.com>',bodySource:'text_plain',subject:'New GP jobs in Australia',plainBody:card('Perth, WA',firstURL)+'\n'+card(location,mode==='unrelated'?firstURL:source)+(mode==='ambiguous'?'\n'+card('Sydney, NSW',source):''),links:[]};
+  const linkKeys=mode==='unrelated'?[firstURL]:[firstURL,source];
+  const messageFingerprint=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([message.from,'',message.subject,message.plainBody,linkKeys.map(url=>({url,label:''}))])))).toString('hex');
+  f.seed(1,{source_url:source,clinic_name:'',data:{sourceKind:'linkedin_alert',sourceUrl:source,title,clinicName:'',messageFingerprint,messageFingerprintVersion:2}});
+  if(mode==='changed')message.plainBody+=' Changed';
+  if(mode!=='missing-cache'){
+   f.db.exec(readFileSync(new URL('../cloud/google-mail-schema.sql',import.meta.url),'utf8'));
+   f.db.prepare('INSERT INTO google_mail_messages VALUES(?,?,?,?,?,?,?,?)').run(mode==='owner'?OTHER:OWNER,mode==='subject'?'other':'arash-sub',message.id,mode==='thread'?'another':message.threadId,NOW,'normal',JSON.stringify(message),NOW);
+  }
+  const queries=[];
+  const fetcher=async(url,options)=>{
+   if(url==='https://api.tavily.com/usage')return Response.json({key:{usage:0,limit:1000},account:{current_plan:'Researcher',plan_usage:0,plan_limit:1000,paygo_usage:0,paygo_limit:0}});
+   if(url==='https://api.tavily.com/search'){queries.push(JSON.parse(options.body).query);return Response.json({results:[]});}
+   throw Error('unexpected network request');
+  };
+  const result=await dispatch(f.env,{...f.options,fetcher});
+  assert.deepEqual(queries,mode==='same'?['general practitioner job Tecoma Victoria Australia']:[],mode);
+  assert.equal(result.draftReady,false);
+  const saved=f.db.prepare('SELECT * FROM private_mail_opportunities').get();
+  assert.equal(saved.notification_eligible,0);assert.equal(JSON.parse(saved.data_json).messageFingerprint,messageFingerprint);
+ }
+});

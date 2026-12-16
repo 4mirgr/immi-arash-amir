@@ -12,7 +12,7 @@ import {buildGeneralMailEnquiry,DEFAULT_GENERAL_MAIL_TEMPLATE,validGeneralMailTe
 import {assessMailOutreachEvidence,assessGeneralMailOutreachEvidence,inferMailLeadEmployerName,mailLeadPublicURL,mailEmployerPublicURL,verifiedMailApplicationURL,mailInitialEnquiryKey,MAIL_LEAD_DISCOVERY_VERSION} from './mail-lead-discovery.mjs';
 import {applyOwnedMailClinicBankProof} from './mail-clinic-bank-proof.mjs';
 import {hydrateMailOpportunityEdit,handleMailOpportunityEditsRequest} from './mail-opportunity-edits.mjs';
-import {mailJobLocationAfterAnchor} from './mail-job-location.mjs';
+import {mailJobLocationAfterAnchor,parseMailJobLocation} from './mail-job-location.mjs';
 import {isMailGPJobAnchor,buildMailPublicJobLead,hasExplicitForeignGPJobLocation,isMailTrackingSourceURL} from './mail-public-job-headline.mjs';
 
 const DAY=86400000,MAX_AGE=14*DAY,GENERAL_WAIT=5*DAY,MAX_INPUTS=8,MAX_CANDIDATES=3,INPUT_LEASE_MS=300000,MESSAGE_FINGERPRINT_VERSION=3;
@@ -227,6 +227,36 @@ export async function extractMailOpportunityCandidates(message,{now=Date.now()}=
  return candidates;
 }
 async function fingerprint(message,{version=MESSAGE_FINGERPRINT_VERSION}={}){return hash([text(message.from,2000),text(message.replyTo,2000),text(message.subject,2000),content(message),links(message,{version}).map(link=>({url:link.url,label:link.label}))]);}
+// Re-read a single, unchanged, owner-bound alert at research time. The
+// discovery hint never changes a saved message fingerprint or an approval.
+export async function recoverLinkedInSearchLead(message,candidate){
+ if(!LINKEDIN_JOB.test(candidate.sourceUrl)||candidate.sourceKind!=='linkedin_alert'||candidate.gmailId!==message?.id||!visible(message)||message.bodySource!=='text_plain'||message.linksTruncated||message.bodyTruncated)return null;
+ if(!/(?:^|\.)linkedin\.com$/i.test((extractEmails(message.from||'')[0]||'').split('@')[1]||''))return null;
+ if(await fingerprint(message,{version:candidate.messageFingerprintVersion??1})!==candidate.messageFingerprint)return null;
+ const body=content(message);
+ let previous=0,recovered=null,count=0;
+ for(const match of body.matchAll(/https?:\/\/[^\s<>"']+/g)){
+  if(++count>80)return null;
+  const before=body.slice(Math.max(previous,match.index-600),match.index);
+  previous=match.index+match[0].length;
+  if(safeURL(match[0].replace(/[),.;]+$/,''))!==candidate.sourceUrl)continue;
+  const lines=before.split(/\r?\n/).map(line=>line.trim()).filter(Boolean).slice(-6);
+  if(!/^view (?:job|position)\s*:?$/i.test(lines.pop()||''))continue;
+  const start=lines.findLastIndex(line=>GP.test(line)||NON_GP.test(line));
+  if(start<0||NON_GP.test(lines[start])||hasExplicitForeignGPJobLocation(lines.slice(start).join(' ')))continue;
+  const label=lines[start];
+  if(label!==candidate.title&&label!==candidate.publicJobLead?.headline)continue;
+  const details=lines.slice(start+1);
+  const locations=details.map(line=>parseMailJobLocation(line)).filter(Boolean);
+  if(locations.length!==1||!locations[0].city||!details.slice(0,2).some(line=>parseMailJobLocation(line)))continue;
+  const {city,state}=locations[0];
+  const lead=buildMailPublicJobLead({url:candidate.sourceUrl,label,jobLocation:city+', '+state,sourceLabelKind:'visible_text'});
+  if(!lead||lead.localities.length!==1||lead.localities[0]!==city||lead.states.length!==1||lead.states[0]!==state)return null;
+  if(recovered&&recovered.locationHint!==lead.locationHint)return null;
+  recovered=lead;
+ }
+ return recovered;
+}
 async function bankMatches(db,root,candidates,now){
  const domains=[...new Set(candidates.flatMap(c=>c.candidateHosts||[]))].filter(d=>d&&!/linkedin\.com$/.test(d)).slice(0,8),names=[...new Set(candidates.map(inferMailLeadEmployerName).filter(Boolean))].slice(0,3);
  // The proof adapter cannot use domain matches without a specific employer
