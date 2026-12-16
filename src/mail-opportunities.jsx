@@ -1,3 +1,4 @@
+import {LinkedInJobSearches} from './linkedin-job-searches';
 import {SaveMailDraft,ScheduleMailAction} from './mail-actions';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {Bell,CalendarClock,Check,ChevronDown,ExternalLink,FileText,Mail,RefreshCw,Save,Send} from 'lucide-react';
@@ -389,6 +390,7 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
  previewRef.current=visiblePreviews;
  const busyHere=busy?.scope===scope?busy:null,errorHere=error?.scope===scope?error:null;
  const quotaError=errorHere?.code==='storage_daily_read_limit'?errorHere:retry.current.until>Date.now()&&retry.current.error?.code==='storage_daily_read_limit'?retry.current.error:null;
+ const needsGoogleReconnect=google.status==='reconnect_required'&&!google.stale&&!google.loading&&!google.verifying&&!quotaError;
  const offset=pageState.scope===scope?pageState.offset:0,sort=sortChoice.scope===scope?sortChoice.value:'relevant';
  const endpoint=`google/mail-opportunities?profile=${encodeURIComponent(person)}&mailbox=${mailbox}&bucket=${bucket}&limit=25&offset=${offset}&sort=${sort}${source==='all'?'':'&source='+source}`,endpointRef=useRef(endpoint);endpointRef.current=endpoint;
  const path=id=>`google/mail-opportunities/${encodeURIComponent(id)}?profile=${encodeURIComponent(person)}&mailbox=${mailbox}`;
@@ -759,7 +761,15 @@ export function MailOpportunities({person,ownerId,connection,secondaryConnection
   {focusError?.scope===scope&&<div className="notice" role="alert">{t('این فرصت در حساب و صندوق انتخاب‌شده در دسترس نیست. وارد حساب مالک لینک شوید.','This opportunity is unavailable in the selected account and mailbox. Sign in to the account that owns this link.')}</div>}
   {quotaError&&<div className="notice" role="status"><p>{storageDailyReadLimitNotice(quotaError,en)}</p></div>}
   {errorHere&&errorHere.code!=='storage_daily_read_limit'&&<div className="notice" role="alert">{errorHere.kind==='load'&&!knownReason(errorHere.code,en)&&<p>{t('فهرست تازه دریافت نشد. اطلاعات قبلی همین حساب در صفحه مانده است.','The latest list could not be loaded. This account’s previous items remain on the page.')}</p>}<MailFailure code={errorHere.code} en={en}/>{/reconnect|not_connected|scope/.test(errorHere.code)&&<button type="button" className="secondary" onClick={onSettings}>{t('بررسی اتصال همین حساب','Check this account’s connection')}</button>}</div>}
-  {!researchList&&!google.connected&&<p className="section-help">{t('برای ارسال، اتصال و مجوز Gmail همین صندوق باید برقرار باشد.','Sending requires this mailbox’s Gmail connection and permission.')} <button type="button" className="text-button" onClick={onSettings}>{t('اتصال‌ها و تنظیمات','Connections and settings')}</button></p>}
+  {needsGoogleReconnect&&!/reconnect|not_connected|scope/.test(errorHere?.code||'')&&<div className="notice" role="status">
+   <p>{t('برای دریافت ایمیل‌های تازه و هشدارهای LinkedIn، دسترسی Google را دوباره تأیید کنید.','Reconnect Google to receive new emails and LinkedIn job alerts.')}{' '}<bdi>{google.email?googleAccountLabel(person,mailbox,google.email):mailbox==='primary'?t('صندوق اصلی','Primary mailbox'):t('صندوق دوم','Second mailbox')}</bdi></p>
+   <button type="button" className="secondary" disabled={Boolean(busyHere)||hasDirty} onClick={onSettings}>{t('تنظیمات اتصال Google','Google connection settings')}</button>
+  </div>}
+  {source==='linkedin'&&person==='arash'&&<details key={scope} className="mail-opportunity-schedule-options">
+   <summary>{t('جست‌وجوی آگهی‌های تازه در LinkedIn','Find new roles on LinkedIn')}</summary>
+   <LinkedInJobSearches/>
+  </details>}
+  {!needsGoogleReconnect&&!quotaError&&!google.stale&&!google.loading&&!researchList&&!google.connected&&<p className="section-help">{t('برای ارسال، اتصال و مجوز Gmail همین صندوق باید برقرار باشد.','Sending requires this mailbox’s Gmail connection and permission.')} <button type="button" className="text-button" onClick={onSettings}>{t('اتصال‌ها و تنظیمات','Connections and settings')}</button></p>}
   {(!researchList||shown.length>0)&&<div className="mail-opportunities-selection">
    <label><input type="checkbox" checked={selectionIds.length>0&&selectionIds.length===Math.min(5,selectable.length)} disabled={!selectable.length||Boolean(busyHere)} onChange={()=>setSelected({scope,ids:selectionIds.length?[]:selectable.slice(0,5).map(item=>item.id)})}/>{t('انتخاب تا ۵ مورد این صفحه','Select up to 5 items on this page')}</label>
    <span>{selectionIds.length.toLocaleString(interfaceLocale('fa-IR'))}{t(' آگهی انتخاب شده',' opportunities selected')}</span>

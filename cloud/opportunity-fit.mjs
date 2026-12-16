@@ -43,7 +43,8 @@ function routeBarriers(title,parts){
  });
  if(priorPesci)barriers.push({code:'pesci_before_application',field:'pesci',text:priorPesci});
  const resident=parts.find(text=>/\b(?:must|need to|required to)\s+(?:already\s+|currently\s+)?(?:reside|live|be based)\s+in Australia\b|\b(?:must|need to|required to)\s+(?:already\s+|currently\s+)be\s+in Australia\b/i.test(text)&&!/\b(?:not|before (?:commencement|commencing|starting)|after relocation|when commencing)\b/i.test(text));
- if(resident)barriers.push({code:'australian_residence_required',field:'residence',text:resident});
+ const onshoreSponsorship=parts.find(text=>/\bsponsorship\b[^.!?;]{0,95}\b(?:candidates?|applicants?|GPs?|doctors?)\s+(?:who\s+(?:are|is)\s+)?(?:already|currently)\s+(?:residing|living|based)\s+in Australia\b/i.test(text)&&!/\b(?:not|overseas|offshore|outside Australia)\b/i.test(text));
+ if(resident||onshoreSponsorship)barriers.push({code:'australian_residence_required',field:'residence',text:resident||onshoreSponsorship});
  return barriers;
 }
 export function assessOpportunityFit(item,profileId='arash',existingScreening=null){

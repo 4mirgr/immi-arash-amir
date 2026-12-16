@@ -1,3 +1,5 @@
+import {GPEnquiryLeads} from './gp-enquiry-leads';
+import {LinkedInJobSearches} from './linkedin-job-searches';
 import {interfaceLocale} from './interface-locale.mjs';
 import React,{useMemo,useState} from 'react';
 import {Search,ExternalLink,Copy,MapPin} from 'lucide-react';
@@ -75,6 +77,7 @@ export function GPDiscovery({sources=[],notify=()=>{},onLinkedInLeads}){
      <a className="primary link" href={linkedinUrl(linkedinKeywords)} target="_blank" rel="noreferrer"><Search size={15}/>جست‌وجوی گسترده در LinkedIn Jobs</a>
      {hasFocusedLinkedInSearch&&<a className="secondary link" href={linkedinUrl(linkedinFocusedKeywords)} target="_blank" rel="noreferrer">LinkedIn Jobs با واژه‌های انتخابی <ExternalLink size={14}/></a>}
     </div>
+    <LinkedInJobSearches location={linkedinLocation} includeBroad={false}/>
     <details style={{marginTop:10}}>
      <summary>دریافت آگهی‌های LinkedIn در Gmail</summary>
      <p>در صفحهٔ جست‌وجوی LinkedIn، هشدار شغلی را روشن کنید و در تنظیمات آن، دریافت روزانه از طریق ایمیل را انتخاب کنید. ایمیل هشدار باید به یکی از صندوق‌های Gmail خودتان که به این پنل وصل کرده‌اید برسد.</p>
@@ -93,6 +96,7 @@ export function GPDiscovery({sources=[],notify=()=>{},onLinkedInLeads}){
     <button type="button" className="secondary" onClick={()=>copy(questions,'پرسش‌های بررسی مرکز')}>کپی پرسش‌های بررسی مرکز</button>
    </div>
    <p className="muted"><MixedText>جست‌وجوی شبکه‌های اجتماعی فقط صفحات عمومیِ قابل نمایه‌شدن را پیدا می‌کند؛ ورود، گروه خصوصی و همهٔ پست‌ها پوشش داده نمی‌شوند. محدودبودن نتیجه را با حذف یکی از کلیدواژه‌ها بررسی کنید. rural بودن به معنی MMM، DPA، اسپانسرشیپ یا اجازهٔ PESCI نیست.</MixedText></p>
+   <GPEnquiryLeads state={state}/>
    <details style={{marginTop:14}}><summary>منابع محلی و مسیرهای کشف ({filtered.length.toLocaleString(interfaceLocale('fa-IR'))})</summary>
     <div className="inbox-filters" style={{gap:10,flexWrap:'wrap',marginTop:12}}><label>نوع منبع<select aria-label="نوع منبع GP" value={channel} onChange={event=>filter(setChannel,event.target.value)}><option value="all">همهٔ مسیرها</option>{Object.entries(CHANNELS).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label><label>منشأ<select aria-label="منشأ منبع GP" value={trust} onChange={event=>filter(setTrust,event.target.value)}><option value="all">رسمی و غیررسمی</option><option value="official">رسمی</option><option value="unofficial">غیررسمی؛ نیازمند تأیید</option></select></label></div>
     {!visible.length&&<p className="muted">منبع بررسی‌شده‌ای با این فیلتر در فهرست نیست؛ جست‌وجوی عمومی بالا همچنان قابل استفاده است.</p>}

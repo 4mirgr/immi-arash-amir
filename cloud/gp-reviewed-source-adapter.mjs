@@ -25,7 +25,7 @@ export function normalizeReviewedGpSourceRecords(input,body){
  if(/verify (?:that )?you are (?:a )?human|checking your browser|access denied|sign in to continue|attention required.{0,30}cloudflare|just a moment/i.test(content.slice(0,1500)))fail('reviewed_gp_access_challenge');
  // Hosted job boards can keep the advertisement and application form on a
  // successful HTTP response after explicitly closing the job.
- const closed=source.kind==='vacancy'&&/^\s*(?:this (?:job|position|vacancy|role) (?:(?:has (?:been )?|is (?:now )?)(?:closed|expired)|is no longer (?:available|open))|applications(?: for this (?:job|position|vacancy|role))? (?:are (?:now )?|have (?:now )?)closed)(?=[.!]|\s*$)/im.test(content);
+ const closed=source.kind==='vacancy'&&content.match(/^\s*(?:job (?:has )?expired|this (?:job|position|vacancy|role) (?:(?:has (?:been )?|is (?:now )?)(?:closed|expired)|is no longer (?:available|open))|applications(?: for this (?:job|position|vacancy|role))? (?:are (?:now )?|have (?:now )?)closed)(?=[.!]|\s*$)/im)?.[0]?.trim();
  // This third-party referral page also prints its publisher's headquarters and
  // related navigation. Keep only the actual job/practice contact section.
  if(source.id==='reviewed-hwq-wembley-level1'){
@@ -33,13 +33,18 @@ export function normalizeReviewedGpSourceRecords(input,body){
   if(start<0||contact<0||end<contact||!content.slice(contact,end).includes(source.organizationName))fail('reviewed_gp_job_section_missing');
   content=content.slice(start,end);
  }
- const hwqCunnamulla=source.id==='reviewed-hwq-cunnamulla-10004352';
- if(hwqCunnamulla){
-  // Do not attribute the Brisbane office or other roles in the page footer to this clinic.
-  const start=content.search(/^Position Highlights:?$/im),end=content.indexOf('APPLY NOW!',start);
-  const identity=content.slice(0,start);
-  if(start<0||!/^General Practitioner[^\n]*Cunnamulla[^\n]*10004352/im.test(identity)||!/^JOB\s*[-–]\s*10004352$/im.test(identity)||(!closed&&end<0))fail('reviewed_gp_job_section_missing');
-  content=content.slice(start,end<0?content.length:end);
+ const hwq=/^reviewed-hwq-(cunnamulla|cairns)-(\d{8})$/.exec(source.id);
+ if(hwq){
+  // The agency footer, including its contact details, is not part of this job.
+  const [,town,ref]=hwq;
+  const start=content.search(/^Position Highlights:?$/im);
+  const identity=content.slice(0,start<0?1500:start);
+  const title=identity.split('\n').find(line=>/^General Practitioner\b/i.test(line)&&line.toLowerCase().includes(town)&&line.includes('('+ref+')'));
+  if(!title||!new RegExp('^JOB\\s*[-–]\\s*'+ref+'$','im').test(identity))fail('reviewed_gp_job_section_missing');
+  const end=content.slice(start).search(/^APPLY NOW!?$/im);
+  if(closed)return [{externalId:source.id,title:source.title,url:source.feedUrl,country:'AU',state:source.state,organization:source.organizationName,organizationDomain:source.organizationDomain,location:source.location,city:source.location,opportunityType:'job',kind:'vacancy',publishedAt:null,closingAt:null,summary:title,fullText:title+'\n'+closed,contactEvidence:[],status:'closed'}];
+  if(start<0||end<0)fail('reviewed_gp_job_section_missing');
+  content=content.slice(start,start+end);
  }
  const scopedContent=reviewedGpRecruitmentText(source.feedUrl,content);
  if(!scopedContent)fail('reviewed_gp_job_section_missing');
@@ -47,9 +52,12 @@ export function normalizeReviewedGpSourceRecords(input,body){
  content=scopedContent;
  const hiringLanguage=/\b(?:career|employment|recruit|hiring|vacanc|supervis|training|mentorship|interest|PESCI)\w*/i.test(content)||/\b(?:looking for|seeking)\s+(?:enthusiastic\s+)?(?:general practitioners?|GPs?)\b/i.test(content);
  if(content.length<120||!/\b(?:GPs?|general practi(?:ce|tioners?)|medical practitioners?)\b/i.test(content)||!hiringLanguage)fail('reviewed_gp_recruitment_not_found');
- const evidence=extractPublicContacts(hwqCunnamulla||source.id==='reviewed-hwq-wembley-level1'?{text:content,sourceURL:source.feedUrl}:{html:contactBody,sourceURL:source.feedUrl});
+ const evidence=extractPublicContacts(hwq||source.id==='reviewed-hwq-wembley-level1'?{text:content,sourceURL:source.feedUrl}:{html:contactBody,sourceURL:source.feedUrl});
  const contacts=evidence.contacts.filter(contact=>['email','phone','website'].includes(contact.type)&&['application','organization_general','unknown'].includes(contact.contactRole));
  const appendix=contacts.slice(0,12).map(contact=>'Published '+contact.contactRole+' '+contact.type+': '+contact.value+' — '+contact.quote).join('\n');
+ // Storage folds whitespace. Preserve bullet boundaries so one requirement
+ // cannot run into the following benefit or disappear into an overlong clause.
+ if(hwq||source.id==='reviewed-zh-doctors-dpa')content=content.replace(/([^.!?:\s])\n+/g,'$1.\n');
  const fullText=(content+(appendix?'\n'+appendix:'')).slice(0,20000);
  // Evergreen network pages remain EOI registers, never a current named vacancy.
  const title=source.kind==='employment_register'?'General Practitioner expression of interest — '+source.organizationName:source.title;

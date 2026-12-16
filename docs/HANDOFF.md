@@ -1,6 +1,8 @@
 # Start here: project handoff
 
-Updated 2026-12-12 UTC. This recovery guide records project rules, architecture, public research and release evidence. Retrieve private state through each owner's authorized storage.
+Updated 2026-12-17 Tehran. This recovery guide records project rules, architecture, public research and release evidence. Retrieve private state through each owner's authorized storage.
+
+See the [December 17 GP audit](AUDIT-2026-12-17.fa.md) for two employer enquiry registers, Cairns onshore conditions, dated recruiter posts and remaining eligibility questions. Source rotation has 48 executable entries across both workspaces. LinkedIn search shortcuts are manual. Gmail alerts use owner-specific imports, canonical job links, isolated card evidence and versioned fingerprints. Refresh errors are distinct from invalid grants. Check live consent separately. The three public query indexes were applied to OPPORTUNITY_DB.
 
 The [D1 quota and scheduling review](D1-RECOVERY-2026-12-12.md) documents the December 12 UTC account cap, reduced polling and indexed query paths. A daily read pause must leave Supabase drafts accessible. Only reads resume automatically after reset. Check the existing approval before any send. The optional public lookup indexes are independent of this release.
 

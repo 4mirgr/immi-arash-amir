@@ -21,7 +21,7 @@ function fixture(position){
  const binding={prepare(sql){return{bind(...args){const st=db.prepare(sql);return{async first(){return st.get(...args)||null;},async all(){return{results:st.all(...args)};},async run(){return{success:true,meta:st.run(...args)};},_run(){return st.run(...args);}};}};},async batch(items){db.exec('BEGIN');try{for(const item of items)item._run();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}};return{db,env:{OPPORTUNITY_DB:binding}};
 }
 test('only reviewed successful collector HTTP pages activate; unavailable restriction source stays manual',()=>{
- assert.equal(active.length,15);assert.equal(new Set(defs.map(s=>s.id)).size,defs.length);assert.equal(defs.find(s=>s.id==='reviewed-ararat-level1-restriction').executable,false);
+ assert.equal(active.length,18);assert.equal(new Set(defs.map(s=>s.id)).size,defs.length);assert.equal(defs.find(s=>s.id==='reviewed-ararat-level1-restriction').executable,false);
  for(const source of defs){assert.equal(new URL(source.feedUrl).protocol,'https:');assert.deepEqual(source.allowedHosts,[new URL(source.feedUrl).hostname]);assert(source.reason);assert.equal(source.evidenceQuotes,undefined);assert.equal(source.publishedContacts,undefined);assert(SOURCE_REGISTRY.some(s=>s.id===source.id));}
 });
 test('new first-party and workforce pages retain real text, contacts and uncertainty instead of making offers',async()=>{
@@ -210,4 +210,31 @@ test('HWQ Cunnamulla preserves the vacancy reference and conditional overseas te
  assert.throws(()=>normalize(source,listing.replace('JOB -10004352','JOB -10004353')));
  assert.throws(()=>normalize(source,listing.replace('APPLY NOW!','')));
  assert.equal(normalize(source,listing.replace('APPLY NOW!','This job has expired.'))[0].status,'closed');
+});
+
+test('Cairns recognises onshore-only sponsorship context and excludes publisher contacts, including closed copies',()=>{
+ const source=active.find(item=>item.id==='reviewed-hwq-cairns-10004270');
+ const heading='<h1>General Practitioner | Cairns QLD (10004270)</h1><p>JOB -10004270</p>';
+ const ad=html(heading+'<p>Position Highlights</p><p>General Practitioner with Level 1 supervision available. International medical graduates are welcome. Sponsorship opportunities available for the right candidate already residing in Australia.</p><p>APPLY NOW</p><p>Publisher office@example.invalid</p>');
+ const [row]=normalize(source,ad);
+ assert.doesNotMatch(row.fullText,/office@/);
+ assert.equal(assessFiveTier(row).tier,1);
+ assert.notEqual(assessFiveTier(normalize(source,ad.replace('already residing in Australia','in Australia or overseas'))[0]).tier,1);
+ for(const notice of ['Job has Expired','Job Expired','This job is no longer available.']){
+  const [closed]=normalize(source,html(heading+'<h3>'+notice+'</h3>'));
+  assert.equal(closed.status,'closed');assert.deepEqual(closed.contactEvidence,[]);
+ }
+ assert.throws(()=>normalize(source,ad.replace('Cairns','Logan')));
+});
+test('explicit minimum General Registration outranks attractive supervision wording while alternatives remain visible',()=>{
+ const source={country:'AU',title:'General Practitioner',summary:'Level 1 supervision available. International medical graduates are welcome. We offer visa sponsorship.'};
+ assert.equal(assessFiveTier({...source,fullText:'Minimum General Registration required.'}).tier,1);
+ for(const fullText of ['General Registration preferred.','General registration or limited registration required.','General registration not required.'])assert(assessFiveTier({...source,fullText}).tier>1);
+});
+test('non-VR supervision in a network enquiry is useful without implying Level 1 or guaranteed visa sponsorship',()=>{
+ const source=active.find(item=>item.id==='reviewed-zh-doctors-dpa');
+ const [row]=normalize(source,html('<h2>GP recruitment</h2><p>General practice jobs for medical practitioners in our health network.</p><p>Supervision for non-VR and overseas-trained doctors</p><p>Visa sponsorship for eligible GPs only</p>'));
+ assert.equal(assessFiveTier(row).tier,3);
+ assert.equal(row.kind,'employment_register');
+ assert.equal(assessFiveTier({...row,summary:'',fullText:'We cannot provide supervision for overseas-trained doctors.'}).tier,1);
 });

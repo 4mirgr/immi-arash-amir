@@ -27,7 +27,7 @@ export function isMailTrackingSourceURL(value){
  try{const url=new URL(value);return /(?:^|\.)t\.en25\.com$|^email\.s\.seek\.com\.au$|^(?:click|links?|tracking)\./i.test(url.hostname)||/^\/(?:uni\/ss\/|e\/er(?:\/|$)|track(?:ing)?(?:\/|$)|redirect(?:\/|$))/i.test(url.pathname);}catch{return false;}
 }
 export function buildMailPublicJobLead(link){
- if(!isMailGPJobAnchor(link)||link?.sourceLabelKind&&link.sourceLabelKind!=='visible_anchor')return null;
+ if(!isMailGPJobAnchor(link)||link?.sourceLabelKind&&!['visible_anchor','visible_text'].includes(link.sourceLabelKind))return null;
  const headline=clean(link.label),states=new Set(),localities=[];
  for(const [code,name]of Object.entries(STATES))if(new RegExp('\\b(?:'+code+'|'+escape(name)+')\\b','i').test(headline))states.add(code);
  for(const [city,state]of Object.entries(CITIES))if(new RegExp('\\b'+escape(city)+'\\b','i').test(headline)){localities.push(city);states.add(state);}
@@ -37,10 +37,10 @@ export function buildMailPublicJobLead(link){
   states.add(location.state);
   if(location.city)localities.push(location.city);
  }
- return {version:1,kind:'unverified_gp_ad_headline',sourceLabelKind:'visible_anchor',sourceURL:leadURL(link.url),headline,role:'general_practitioner',country:'AU',states:[...states].slice(0,3),localities:localities.slice(0,3),...(useLocation?{locationHint:location.city?location.city+', '+location.state:location.state}:{}),publicationVerified:false};
+ return {version:1,kind:'unverified_gp_ad_headline',sourceLabelKind:link.sourceLabelKind||'visible_anchor',sourceURL:leadURL(link.url),headline,role:'general_practitioner',country:'AU',states:[...states].slice(0,3),localities:localities.slice(0,3),...(useLocation?{locationHint:location.city?location.city+', '+location.state:location.state}:{}),publicationVerified:false};
 }
 export function normalizeMailPublicJobLead(lead){
- if(lead?.version!==1||lead.kind!=='unverified_gp_ad_headline'||lead.sourceLabelKind!=='visible_anchor'||lead.publicationVerified!==false)return null;
+ if(lead?.version!==1||lead.kind!=='unverified_gp_ad_headline'||!['visible_anchor','visible_text'].includes(lead.sourceLabelKind)||lead.publicationVerified!==false)return null;
  return buildMailPublicJobLead({url:lead.sourceURL,label:lead.headline,sourceLabelKind:lead.sourceLabelKind,jobLocation:lead.locationHint});
 }
 export function publicGPAttributeSearchQuery(lead){

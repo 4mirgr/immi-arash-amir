@@ -70,6 +70,7 @@ async function googleFetch(fetcher,url,options){
 const form=body=>({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(body).toString()});
 const scopeList=value=>typeof value==='string'?[...new Set(value.split(/\s+/).filter(Boolean))]:[];
 async function account(env,id){return env.GOOGLE_DB.prepare('SELECT * FROM google_accounts WHERE owner_id=?').bind(id).first();}
+function validToken(value){return typeof value==='string'&&value.trim().length>0;}
 async function reconnect(env,id,snapshot){await env.GOOGLE_DB.prepare("UPDATE google_accounts SET status='reconnect_required',updated_at=? WHERE owner_id=? AND google_sub=? AND token_cipher=?").bind(now(),id,snapshot.google_sub,snapshot.token_cipher).run();}
 export async function getGoogleAccess(env,userId,fetcher=fetch,options={}){
  configured(env);if(typeof userId!=='string'||!userId)throw new GoogleError(403,'owner_required','An authenticated workspace owner is required');
@@ -79,12 +80,15 @@ export async function getGoogleAccess(env,userId,fetcher=fetch,options={}){
  if(row.status!=='connected')throw new GoogleError(409,'reconnect_required','Google connection must be renewed');
  let tokens;try{tokens=await decryptGoogleSecret(env,userId,row.token_cipher);}catch(e){if(e.code==='reconnect_required')await reconnect(env,userId,row);throw e;}
  const forceRefresh=options.forceRefresh===true&&(!options.rejectedAccessToken||tokens.access_token===options.rejectedAccessToken);
- if(forceRefresh||!tokens.access_token||!Number.isFinite(Number(row.expires_at))||Number(row.expires_at)<=now()+60000){
-  if(!tokens.refresh_token){await reconnect(env,userId,row);throw new GoogleError(409,'reconnect_required','Google connection must be renewed');}
+ if(forceRefresh||!validToken(tokens.access_token)||!Number.isFinite(Number(row.expires_at))||Number(row.expires_at)<=now()+60000){
+  if(!validToken(tokens.refresh_token)){await reconnect(env,userId,row);throw new GoogleError(409,'reconnect_required','Google connection must be renewed');}
   const result=await googleFetch(fetcher,TOKEN_URL,form({client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,refresh_token:tokens.refresh_token,grant_type:'refresh_token'}));
   const payload=await responseJson(result);
-  if(!result.ok){if(payload.error==='invalid_grant'){await reconnect(env,userId,row);throw new GoogleError(409,'reconnect_required','Google connection must be renewed');}if(payload.error==='invalid_client'||payload.error==='unauthorized_client')throw new GoogleError(503,'google_client_setup_required','Google application credentials need administrator attention');throw new GoogleError(502,'provider_unavailable','Google token refresh could not be completed');}
-  if(typeof payload.access_token!=='string'||!payload.access_token||!Number.isFinite(Number(payload.expires_in))||Number(payload.expires_in)<=0)throw new GoogleError(502,'provider_unavailable','Google returned an invalid grant');
+  if(!result.ok){
+   // A temporary response must not permanently stop unattended Gmail sync.
+   if(![400,401,403].includes(result.status))throw new GoogleError(502,'provider_unavailable','Google token refresh could not be completed');
+   if(payload.error==='invalid_grant'){await reconnect(env,userId,row);throw new GoogleError(409,'reconnect_required','Google connection must be renewed');}if(payload.error==='invalid_client'||payload.error==='unauthorized_client')throw new GoogleError(503,'google_client_setup_required','Google application credentials need administrator attention');throw new GoogleError(502,'provider_unavailable','Google token refresh could not be completed');}
+  if(!validToken(payload.access_token)||(payload.refresh_token!==undefined&&!validToken(payload.refresh_token))||!Number.isFinite(Number(payload.expires_in))||Number(payload.expires_in)<=0)throw new GoogleError(502,'provider_unavailable','Google returned an invalid grant');
   tokens={access_token:payload.access_token,refresh_token:payload.refresh_token||tokens.refresh_token};
   const scopes=payload.scope?scopeList(payload.scope):JSON.parse(row.scopes_json);
   await env.GOOGLE_DB.prepare("UPDATE google_accounts SET token_cipher=?,expires_at=?,scopes_json=?,updated_at=? WHERE owner_id=? AND google_sub=? AND status='connected' AND token_cipher=?").bind(await encryptGoogleSecret(env,userId,tokens),now()+Math.min(Number(payload.expires_in),86400)*1000,JSON.stringify(scopes),now(),userId,row.google_sub,row.token_cipher).run();
@@ -287,7 +291,7 @@ export async function handleGoogleCallback(request,env,fetcher=fetch){
   stage='token_exchange';
   const response=await googleFetch(fetcher,TOKEN_URL,form({client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,code,code_verifier:verifier,grant_type:'authorization_code',redirect_uri:expected.href}));const grant=await responseJson(response);
   if(!response.ok){const safeCode=TOKEN_ERRORS.includes(grant.error)?'token_exchange_'+grant.error:'token_exchange_rejected';throw new GoogleError(400,safeCode,'Google token exchange was rejected');}
-  if(typeof grant.access_token!=='string'||!grant.access_token||!Number.isFinite(Number(grant.expires_in))||Number(grant.expires_in)<=0)throw new GoogleError(400,'token_exchange_rejected','Google connection could not be completed');
+  if(!validToken(grant.access_token)||!Number.isFinite(Number(grant.expires_in))||Number(grant.expires_in)<=0)throw new GoogleError(400,'token_exchange_rejected','Google connection could not be completed');
   stage='identity';
   const identityResponse=await googleFetch(fetcher,USERINFO_URL,{headers:{Authorization:'Bearer '+grant.access_token}});const identity=await responseJson(identityResponse);
   if(!identityResponse.ok||typeof identity.sub!=='string'||!identity.sub||identity.sub.length>255||typeof identity.email!=='string'||identity.email.length>320||![true,'true'].includes(identity.email_verified))throw new GoogleError(400,'identity_not_verified','Google identity could not be verified');
@@ -297,15 +301,25 @@ export async function handleGoogleCallback(request,env,fetcher=fetch){
   stage='refresh_grant';
   const previous=await account(env,pending.owner_id);let refreshToken=grant.refresh_token;
   if(isSecondaryGoogleOwner(pending.owner_id)&&previous&&(previous.google_sub!==identity.sub||previous.email.toLowerCase()!==identity.email.toLowerCase()))throw new GoogleError(409,'identity_mailbox_mismatch','Disconnect the current secondary account before selecting a different Google account');
-  if(!refreshToken&&previous?.google_sub===identity.sub){refreshToken=(await decryptGoogleSecret(env,pending.owner_id,previous.token_cipher)).refresh_token;}
-  if(!refreshToken)throw new GoogleError(400,'offline_grant_missing','Reconnect Google with offline access permission');
+  // Google can omit a refresh token on repeat consent. Never revive a rejected grant.
+  const reuseGrant=refreshToken===undefined&&previous?.status==='connected'&&previous.profile_id===pending.profile_id&&previous.google_sub===identity.sub&&previous.email.toLowerCase()===identity.email.toLowerCase();
+  if(reuseGrant)refreshToken=(await decryptGoogleSecret(env,pending.owner_id,previous.token_cipher)).refresh_token;
+  if(!validToken(refreshToken))throw new GoogleError(400,'offline_grant_missing','Reconnect Google with offline access permission');
   const scopes=scopeList(grant.scope);
   const required=Array.isArray(stored.requestedScopes)?stored.requestedScopes.filter(scope=>GOOGLE_SCOPES.slice(3).includes(scope)):(stored.purpose==='backup'?[GOOGLE_SCOPES[3],GOOGLE_SCOPES[4],GOOGLE_SCOPES[6]]:[]);
   if(isSecondaryGoogleOwner(pending.owner_id)&&!required.every(scope=>scopes.includes(scope)))throw new GoogleError(400,stored.purpose==='backup'?'backup_permission_missing':'calendar_permission_missing','Confirm the requested Google permissions; previous connection is unchanged');
   const cipher=await encryptGoogleSecret(env,pending.owner_id,{access_token:grant.access_token,refresh_token:refreshToken});
   stage='account_store';
-  const pinnedUpdate=isSecondaryGoogleOwner(pending.owner_id)?' WHERE google_accounts.google_sub=excluded.google_sub AND lower(google_accounts.email)=lower(excluded.email) AND google_accounts.profile_id=excluded.profile_id':'';
-  await env.GOOGLE_DB.prepare('INSERT INTO google_accounts(owner_id,profile_id,google_sub,email,scopes_json,token_cipher,expires_at,status,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(owner_id) DO UPDATE SET profile_id=excluded.profile_id,google_sub=excluded.google_sub,email=excluded.email,scopes_json=excluded.scopes_json,token_cipher=excluded.token_cipher,expires_at=excluded.expires_at,status=excluded.status,updated_at=excluded.updated_at'+pinnedUpdate).bind(pending.owner_id,pending.profile_id,identity.sub,identity.email.toLowerCase(),JSON.stringify(scopes),cipher,now()+Math.min(Number(grant.expires_in),86400)*1000,'connected',now()).run();
+  const expiresAt=now()+Math.min(Number(grant.expires_in),86400)*1000;
+  if(reuseGrant){
+   // A disconnect, revocation or replacement during the callback wins over reuse.
+   const saved=await env.GOOGLE_DB.prepare("UPDATE google_accounts SET scopes_json=?,token_cipher=?,expires_at=?,updated_at=? WHERE owner_id=? AND profile_id=? AND google_sub=? AND lower(email)=? AND status='connected' AND token_cipher=? RETURNING owner_id")
+    .bind(JSON.stringify(scopes),cipher,expiresAt,now(),pending.owner_id,pending.profile_id,identity.sub,identity.email.toLowerCase(),previous.token_cipher).first();
+   if(!saved)throw new GoogleError(409,'reconnect_required','Google connection changed; try again');
+  }else{
+   const pinnedUpdate=isSecondaryGoogleOwner(pending.owner_id)?' WHERE google_accounts.google_sub=excluded.google_sub AND lower(google_accounts.email)=lower(excluded.email) AND google_accounts.profile_id=excluded.profile_id':'';
+   await env.GOOGLE_DB.prepare('INSERT INTO google_accounts(owner_id,profile_id,google_sub,email,scopes_json,token_cipher,expires_at,status,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(owner_id) DO UPDATE SET profile_id=excluded.profile_id,google_sub=excluded.google_sub,email=excluded.email,scopes_json=excluded.scopes_json,token_cipher=excluded.token_cipher,expires_at=excluded.expires_at,status=excluded.status,updated_at=excluded.updated_at'+pinnedUpdate).bind(pending.owner_id,pending.profile_id,identity.sub,identity.email.toLowerCase(),JSON.stringify(scopes),cipher,expiresAt,'connected',now()).run();
+  }
   if(isSecondaryGoogleOwner(pending.owner_id)){const saved=await account(env,pending.owner_id);if(!saved||saved.google_sub!==identity.sub||saved.email.toLowerCase()!==identity.email.toLowerCase())throw new GoogleError(409,'identity_mailbox_mismatch','Disconnect the current secondary account before selecting a different Google account');}
   return finish(true,200,null,notification,language);
  }catch(error){const diagnostic=callbackDiagnostic(stage,error);await recordCallbackDiagnostic(env,ownerId,diagnostic);return finish(false,error instanceof GoogleError?error.status:400,diagnostic,notification,language);}

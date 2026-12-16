@@ -788,6 +788,8 @@ export const EN_WORKFLOWS=Object.freeze({
   "عنوان این آگهی برای نقش GP نیست.": "The advertised role is outside general practice.",
   "مرکز برای این سمت، پزشکی را می‌خواهد که خودش سوپروایزر باشد.": "The practice is hiring a doctor to provide supervision.",
   "آگهی قبولی PESCI را پیش از بررسی درخواست می‌خواهد.": "The employer requires a PESCI pass before considering the application.",
+  "آگهی برای این سمت یا حمایت ویزا، حضور فعلی در استرالیا را مطرح کرده است.": "The listing mentions current Australian residence for the role or visa sponsorship.",
+  "آگهی ثبت‌نام عمومی پزشکی در استرالیا را الزامی دانسته است. پذیرش با ثبت‌نام محدود را جداگانه بپرسید.": "General registration in Australia is required. Ask separately whether limited registration can be considered.",
   "آگهی می‌خواهد متقاضی از قبل در استرالیا مستقر باشد.": "The employer requires applicants to be based in Australia already.",
   "منبع، حمایت ویزای کاری کارفرما را صریحاً رد کرده است.": "The advertisement explicitly rules out employer visa sponsorship.",
   "در آگهی شرط مشخصی دربارهٔ نظارت، پذیرش IMG یا مدرک Fellowship آمده است.": "The advertisement states a supervision, IMG entry or Fellowship requirement.",

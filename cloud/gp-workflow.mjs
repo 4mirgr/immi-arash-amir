@@ -38,6 +38,7 @@ export function assessFiveTier(source,goalMode='pesci_readiness',at=Date.now(),s
  const closing=Date.parse(item.closingAt||item.closing_at||''),published=Date.parse(item.publishedAt||item.published_at||'');
  const unavailable=['closed','source_removed','future'].includes(item.status)||(Number.isFinite(closing)&&closing<=at)||(Number.isFinite(published)&&published>at);
  const clearRestrictions=['level1','img','supervision'].filter(key=>signals[key]?.status==='restricted');
+ const generalRequired=signals.registration?.excerpts?.find(e=>e.status==='restricted'&&/\bgeneral (?:AHPRA )?registration\b/i.test(e.text)&&!/\b(?:limited|provisional|eligible|eligibility|preferred|not required|not essential|or equivalent)\b/i.test(e.text));
  const supervisorHire=fit.barriers.find(item=>item.code==='supervisor_hire');
  const priorPesci=fit.barriers.find(item=>item.code==='pesci_before_application');
  const resident=fit.barriers.find(item=>item.code==='australian_residence_required');
@@ -54,13 +55,14 @@ export function assessFiveTier(source,goalMode='pesci_readiness',at=Date.now(),s
  const onlyFellowshipEvidence=parts.filter(s=>!/\b(?:not required|not essential|not mandatory|preferred|working towards|non[- ]VR|not(?:\s+\w+){0,3}\s+only|not restricted to|not limited to)\b/i.test(s)&&(/\b(?:FRACGP|FACRRM)\b[^.!?;]{0,35}\bonly\b|\bonly\b[^.!?;]{0,50}\b(?:FRACGP|FACRRM)\b/i.test(s)||/\b(?:only VR GPs?|VR GPs? only|VR status (?:is )?required|must (?:have|hold) VR status)\b/i.test(s))).slice(0,2);
  const fellowshipRestriction=onlyFellowshipEvidence.length>0||(signals.registration?.excerpts||[]).some(e=>e.status==='restricted'&&/\b(?:FRACGP|FACRRM)\b/i.test(e.text)&&!/\b(?:preferred|not required|not essential|not mandatory|working towards)\b/i.test(e.text));
  let tier=2,reasons=[];
- if(unavailable||nonGp||supervisorHire||priorPesci||resident||clearRestrictions.length||fellowshipRestriction||employmentSponsorshipBarrier){
+ if(unavailable||nonGp||supervisorHire||priorPesci||resident||generalRequired||clearRestrictions.length||fellowshipRestriction||employmentSponsorshipBarrier){
   tier=1;
   if(unavailable)reasons.push('این آگهی برای اقدام فعلی در دسترس نیست یا مهلتش گذشته است.');
   if(nonGp)reasons.push('عنوان این آگهی برای نقش GP نیست.');
   if(supervisorHire)reasons.push('مرکز برای این سمت، پزشکی را می‌خواهد که خودش سوپروایزر باشد.');
   if(priorPesci)reasons.push('آگهی قبولی PESCI را پیش از بررسی درخواست می‌خواهد.');
-  if(resident)reasons.push('آگهی می‌خواهد متقاضی از قبل در استرالیا مستقر باشد.');
+  if(resident)reasons.push('آگهی برای این سمت یا حمایت ویزا، حضور فعلی در استرالیا را مطرح کرده است.');
+  if(generalRequired)reasons.push('آگهی ثبت‌نام عمومی پزشکی در استرالیا را الزامی دانسته است. پذیرش با ثبت‌نام محدود را جداگانه بپرسید.');
   if(employmentSponsorshipBarrier)reasons.push('منبع، حمایت ویزای کاری کارفرما را صریحاً رد کرده است.');
   if(clearRestrictions.length||fellowshipRestriction)reasons.push('در آگهی شرط مشخصی دربارهٔ نظارت، پذیرش IMG یا مدرک Fellowship آمده است.');
  }

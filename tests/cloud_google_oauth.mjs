@@ -209,3 +209,52 @@ test('Google locale is validated and English denied-consent output contains only
  const {env,db}=fixture();for(const value of ['de','','en&language=fa'])await assert.rejects(()=>handleGoogleRequest(req('start?language='+value,'POST'),env,arash),e=>e.code==='invalid_language');assert.equal(db.prepare('SELECT count(*) n FROM google_oauth_states').get().n,0);
  const response=await handleGoogleRequest(req('start?language=en','POST'),env,arash),data=await response.json();const denied=await handleGoogleCallback(new Request(origin+'/api/google/callback?state='+new URL(data.authorizationUrl).searchParams.get('state')+'&error=access_denied',{headers:{Cookie:response.headers.get('Set-Cookie').split(';')[0]}}),env);const html=await denied.text();assert(html.includes('lang="en"'));assert(html.includes('authorization_denied'));assert(!html.includes('synthetic-secret'));assert(!/[\u0600-\u06ff]/u.test(html));
 });
+
+test('a consent response without a refresh token cannot revive a rejected offline grant',async()=>{
+ const {env,db}=fixture();
+ await link(env,arash,'google-a','a@example.invalid');
+ db.prepare('update google_accounts set expires_at=0').run();
+ await assert.rejects(()=>getGoogleAccess(env,arash.userId,async()=>Response.json({error:'invalid_grant'},{status:400})),e=>e.code==='reconnect_required');
+ const snapshot=()=>db.prepare('select status,token_cipher from google_accounts').get();
+ const rejected=snapshot();
+ for(const refresh_token of [undefined,{},' ']){
+  const response=await finish(env,await begin(env,arash),google('google-a','a@example.invalid',{refresh_token}));
+  assert.equal(response.status,400);
+  assert.match(await response.text(),/offline_grant_missing/);
+  assert.deepEqual(snapshot(),rejected);
+ }
+ const restored=await finish(env,await begin(env,arash),google('google-a','a@example.invalid',{refresh_token:'new-refresh'}));
+ assert.equal(restored.status,200);
+ assert.equal(snapshot().status,'connected');
+ assert.equal((await decryptGoogleSecret(env,arash.userId,snapshot().token_cipher)).refresh_token,'new-refresh');
+});
+
+test('missing refresh token is reusable only for the same, still active account',async()=>{
+ const {env,db}=fixture();
+ await link(env,arash,'google-a','a@example.invalid');
+ const reconsent=async(email)=>finish(env,await begin(env,arash),google('google-a',email,{refresh_token:undefined,access_token:'renewed'}));
+ assert.equal((await reconsent('a@example.invalid')).status,200);
+ const snapshot=db.prepare('select * from google_accounts').get();
+ assert.deepEqual(await decryptGoogleSecret(env,arash.userId,snapshot.token_cipher),{access_token:'renewed',refresh_token:'synthetic-refresh-google-a'});
+ assert.equal((await reconsent('another@example.invalid')).status,400);
+ assert.deepEqual(db.prepare('select * from google_accounts').get(),snapshot);
+ const prepare=env.GOOGLE_DB.prepare;
+ env.GOOGLE_DB.prepare=sql=>{
+  if(/^(UPDATE|INSERT INTO) google_accounts/i.test(sql))db.prepare('delete from google_accounts').run();
+  return prepare(sql);
+ };
+ assert.notEqual((await reconsent('a@example.invalid')).status,200);
+ assert.equal(db.prepare('select count(*) as n from google_accounts').get().n,0);
+});
+
+test('temporary provider errors and malformed rotation preserve the offline grant for retry',async()=>{
+ const {env,db}=fixture();
+ await link(env,arash,'google-a','a@example.invalid');
+ db.prepare('update google_accounts set expires_at=0').run();
+ const snapshot=db.prepare('select * from google_accounts').get();
+ for(const result of [Response.json({error:'invalid_grant'},{status:429}),Response.json({error:'invalid_grant'},{status:503}),Response.json({access_token:'synthetic',expires_in:3600,refresh_token:{}})]){
+  await assert.rejects(()=>getGoogleAccess(env,arash.userId,async()=>result),e=>e.code==='provider_unavailable');
+  assert.deepEqual(db.prepare('select * from google_accounts').get(),snapshot);
+ }
+ assert.equal((await getGoogleAccess(env,arash.userId,async()=>Response.json({access_token:'recovered',expires_in:3600}))).accessToken,'recovered');
+});

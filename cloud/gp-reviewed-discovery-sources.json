@@ -861,5 +861,80 @@
     "collectorUserAgentHttpStatus": 200,
     "activationAllowed": true,
     "portalUrl": "https://www.healthworkforce.com.au/job/general-practitioner-vr-or-non-vr-cunnamulla-qld-10004352-691073"
+  },
+  {
+    "id": "reviewed-zh-doctors-dpa",
+    "name": "ZH Doctors Australia — Sunshine Coast / Moreton Bay, QLD",
+    "country": "AU",
+    "state": "QLD",
+    "profileScope": "both",
+    "trust": "unofficial",
+    "feedUrl": "https://zhdoctors.com.au/gp-jobs/non-vr-dpa-gp-jobs/",
+    "allowedHosts": [
+      "zhdoctors.com.au"
+    ],
+    "organizationName": "ZH Doctors Australia",
+    "organizationDomain": "zhdoctors.com.au",
+    "location": "Sunshine Coast / Moreton Bay, QLD",
+    "title": "General Practitioner expression of interest — ZH Doctors Australia",
+    "kind": "employment_register",
+    "reviewedAt": "2026-12-17",
+    "limitations": [
+      "Non-VR supervision and sponsorship for eligible GPs. Confirm the site, Level 1, PESCI and offshore eligibility. Lilywood is a planned opening."
+    ],
+    "directHttpStatus": 200,
+    "collectorUserAgentHttpStatus": 200,
+    "activationAllowed": true,
+    "portalUrl": "https://zhdoctors.com.au/gp-jobs/non-vr-dpa-gp-jobs/"
+  },
+  {
+    "id": "reviewed-village-harrisdale",
+    "name": "The Village Medical Practice — Harrisdale, WA",
+    "country": "AU",
+    "state": "WA",
+    "profileScope": "both",
+    "trust": "unofficial",
+    "feedUrl": "https://www.village-medical.com.au/join-us/sponsored-gp/",
+    "allowedHosts": [
+      "www.village-medical.com.au"
+    ],
+    "organizationName": "The Village Medical Practice",
+    "organizationDomain": "village-medical.com.au",
+    "location": "Harrisdale, WA",
+    "title": "General Practitioner expression of interest — The Village Medical Practice",
+    "kind": "employment_register",
+    "reviewedAt": "2026-12-17",
+    "limitations": [
+      "Specialist pathways are highlighted. Confirm Standard Pathway, Level 1 capacity and visa sponsorship individually."
+    ],
+    "directHttpStatus": 200,
+    "collectorUserAgentHttpStatus": 200,
+    "activationAllowed": true,
+    "portalUrl": "https://www.village-medical.com.au/join-us/sponsored-gp/"
+  },
+  {
+    "id": "reviewed-hwq-cairns-10004270",
+    "name": "Health Workforce Queensland (recruitment publisher) — Redlynch, Cairns, QLD",
+    "country": "AU",
+    "state": "QLD",
+    "profileScope": "both",
+    "trust": "official",
+    "feedUrl": "https://www.healthworkforce.com.au/job/general-practitioner-cairns-qld-10004270-684399",
+    "allowedHosts": [
+      "www.healthworkforce.com.au"
+    ],
+    "organizationName": "Health Workforce Queensland (recruitment publisher)",
+    "organizationDomain": "healthworkforce.com.au",
+    "location": "Redlynch, Cairns, QLD",
+    "title": "General Practitioner — Redlynch, Cairns (10004270)",
+    "kind": "vacancy",
+    "reviewedAt": "2026-12-17",
+    "limitations": [
+      "Reserve only for offshore applicants. Sponsorship described for a candidate already residing in Australia. Level 1 is not confirmed."
+    ],
+    "directHttpStatus": 200,
+    "collectorUserAgentHttpStatus": 200,
+    "activationAllowed": true,
+    "portalUrl": "https://www.healthworkforce.com.au/job/general-practitioner-cairns-qld-10004270-684399"
   }
 ]

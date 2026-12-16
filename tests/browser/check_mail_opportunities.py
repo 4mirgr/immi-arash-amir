@@ -35,7 +35,8 @@ import {MailOpportunities,readMailOpportunityDeepLink} from 'REPO/src/mail-oppor
 import {ManualOutreachProvider} from 'REPO/src/manual-outreach.jsx';
 import 'REPO/src/workspace-style.css';
 function Harness(){const[person,setPerson]=useState('arash'),[owner,setOwner]=useState('ownerA'),[focus,setFocus]=useState(()=>readMailOpportunityDeepLink(location.href));window.__owner=setOwner;window.__person=setPerson;window.__focus=setFocus;
- const primary={state:{connected:true,email:owner+'-primary@example.invalid'}},secondary={state:{connected:true,email:owner+'-secondary@example.invalid'}};
+ const [status,setStatus]=useState({connected:true});window.__googleStatus=setStatus;
+ const primary={state:{...status,email:owner+'-primary@example.invalid'}},secondary={state:{connected:true,email:owner+'-secondary@example.invalid'}};
  return <div className={'app '+person+'-workspace'}><main className="main"><ManualOutreachProvider key={owner+':'+person} person={person} cloud={true}><MailOpportunities person={person} ownerId={owner} connection={primary} secondaryConnection={secondary} focus={focus} onSettings={()=>{window.__settings=(window.__settings||0)+1;}} onUnreadCount={(count,mailbox)=>{window.__unread={count,mailbox};}}/></ManualOutreachProvider></main></div>;
 }createRoot(document.getElementById('root')).render(<Harness/>);
 """.replace("REPO", repo.as_posix())
@@ -949,6 +950,16 @@ with sync_playwright() as playwright:
     source.select_option("linkedin")
     expect(cards.first).to_have_attribute("id", "mail-opportunity-" + second)
     assert list_reads[-1]["source"] == "linkedin" and list_reads[-1]["bucket"] == "research" and list_reads[-1]["offset"] == "0"
+    assert list_reads[-1]["sort"] == "relevant"
+    panel.get_by_text("جست‌وجوی آگهی‌های تازه در LinkedIn", exact=True).click()
+    expect(panel.locator(".linkedin-job-searches a")).to_have_count(5)
+    google_settings = panel.get_by_role("button", name="تنظیمات اتصال Google", exact=True)
+    page.evaluate("window.__googleStatus({status:'reconnect_required',connected:false})")
+    expect(google_settings).to_be_visible()
+    expect(google_settings.locator('..')).to_contain_text(owner + '-primary')
+    page.evaluate("window.__googleStatus({status:'reconnect_required',connected:false,stale:true})")
+    expect(google_settings).to_have_count(0)
+    page.evaluate("window.__googleStatus({connected:true})")
     expect(panel.get_by_role("button", name=re.compile("^همهٔ سرنخ‌ها"))).to_contain_text("۱٬۵۰۴")
     expect(panel.get_by_role("status").filter(has_text="مورد از این منبع در فهرست فعلی")).to_contain_text("۱")
     page.goto(base)
@@ -1018,6 +1029,7 @@ with sync_playwright() as playwright:
     scenario = "source_filter"
     gate.get_by_role("button", name="همه بخش‌ها", exact=True).click()
     gate.get_by_role("region", name="همهٔ بخش‌های پنل", exact=True).get_by_role("button", name="لینکدین و شبکه‌سازی", exact=True).click()
+    expect(gate.locator(".linkedin-job-searches a")).to_have_count(5)
     gate.get_by_role("button", name="دیدن سرنخ‌های LinkedIn در پنل", exact=True).click()
     gated_mail = gate.locator("#mail-opportunities")
     expect(gated_mail.get_by_role("button", name=re.compile("^همهٔ سرنخ‌ها"))).to_have_attribute("aria-pressed", "true")

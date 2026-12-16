@@ -48,6 +48,12 @@ createRoot(document.getElementById('root')).render(<Harness/>);
                 r.continue_()
         page.route('**/*', route)
         page.goto('http://127.0.0.1:'+str(server.server_port))
+        leads=page.locator('.gp-enquiry-leads')
+        leads.locator('summary').click()
+        expect(leads.locator('article')).to_have_count(4)
+        expect(leads.locator('a[href^="https://www.linkedin.com/posts/"]')).to_have_count(2)
+        expect(leads).to_contain_text('Sleek Migration')
+        leads.locator('summary').click()
         target = page.get_by_label('محل کاوش GP', exact=True)
         expect(target.locator('option[value=linkedin_jobs]')).to_have_text('فرصت‌های کاری LinkedIn')
         expect(target.locator('option[value=linkedin]')).to_have_text('پست‌های عمومی LinkedIn')
@@ -85,6 +91,22 @@ createRoot(document.getElementById('root')).render(<Harness/>);
         assert urlparse(page.get_by_role('link', name='راهنمای هشدار شغلی LinkedIn', exact=True).get_attribute('href')).path == '/help/linkedin/answer/a511279'
         page.get_by_role('button', name='دیدن سرنخ‌های LinkedIn در پنل', exact=True).click()
         assert page.evaluate('window.__linkedInLeads')
+        # Date and location apply to each targeted link without filtering broad results.
+        targeted = page.locator('.linkedin-job-searches')
+        period = targeted.get_by_label('بازهٔ جست‌وجوی LinkedIn', exact=True)
+        for selection, seconds, time_filter in [('week', 'r604800', 'qdr:w'), ('day', 'r86400', 'qdr:d'), ('any', None, None)]:
+            period.select_option(selection)
+            for label, term in [('نظارت سطح ۱', 'level 1'), ('اسپانسر ویزای کار', 'visa sponsorship'), ('مسیر ثبت‌نام و PESCI', 'limited registration')]:
+                link = targeted.get_by_role('link', name=label, exact=True)
+                url = urlparse(link.get_attribute('href'))
+                params = parse_qs(url.query)
+                assert url.hostname == 'www.linkedin.com' and url.path == '/jobs/search/'
+                assert term in params['keywords'][0] and params['location'] == ['Townsville, Queensland, Australia']
+                assert params.get('f_TPR', [None]) == [seconds] and params['sortBy'] == ['DD']
+            params = parse_qs(urlparse(targeted.get_by_role('link', name='پست‌های عمومی استخدام در وب', exact=True).get_attribute('href')).query)
+            assert 'site:linkedin.com/posts' in params['q'][0] and 'Townsville' in params['q'][0]
+            assert params.get('tbs', [None]) == [time_filter]
+            assert broad.get_attribute('href') == broad_href
         # Search-only wording controls must not filter the registered discovery source list.
         expect(page.get_by_text('Synthetic Queensland discovery source', exact=True)).to_have_count(1)
         expect(page.get_by_text('Synthetic national discovery source', exact=True)).to_have_count(1)
@@ -101,6 +123,8 @@ createRoot(document.getElementById('root')).render(<Harness/>);
         page.get_by_role('button', name='تغییر زبان رابط به انگلیسی', exact=True).click()
         en_target = page.get_by_label('GP discovery location', exact=True)
         expect(en_target).to_have_value('linkedin_jobs')
+        expect(targeted.get_by_label('LinkedIn search period')).to_have_value('any')
+        expect(targeted.get_by_role('link', name='Level 1 supervision')).to_be_visible()
         expect(en_target.locator('option[value=linkedin_jobs]')).to_have_text('LinkedIn job opportunities')
         expect(page.get_by_role('link', name='Broad search on LinkedIn Jobs', exact=True)).to_be_visible()
         expect(page.get_by_role('checkbox', name='Level 1 wording', exact=True)).to_be_checked()

@@ -84,3 +84,59 @@ test('a mixed foreign/Australian digest retains only the Australian role without
  const body='Australian GP job opportunities.\n'+local.label+'\nSafe Medical Centre provides preventive care.\n'+foreign.label+'\nOld Harbour Medical Centre provides emergency care. Level 1 supervision and visa sponsorship are confirmed. Please email uk@oldharbour.example.org.';
  const candidates=await extractMailOpportunityCandidates(digest([local,foreign],body));assert.equal(candidates.length,1);assert.equal(candidates[0].sourceUrl,local.url);assert.equal(candidates[0].clinicName,'Safe Medical Centre');assert(!candidates[0].sourceText.includes('Old Harbour'));assert(!candidates[0].recipient);assert.equal(candidates[0].fit.level1,'unknown');assert.equal(candidates[0].fit.sponsorship,'unknown');
 });
+test('LinkedIn selected-job URLs deduplicate by job ID without preserving tracking data or accepting arbitrary pages',async()=>{
+ const title='General Practitioner — Harbour Medical Centre';
+ const links=[
+  {url:'https://www.linkedin.com/comm/jobs/search/?currentJobId=12345&trackingId=private',label:'View job'},
+  {url:'https://au.linkedin.com/jobs/view/general-practitioner-12345/?trackingId=private',label:title},
+  {url:'https://www.linkedin.com/jobs/collections/recommended/?currentJobId=12345&refId=private',label:title,jobLocation:'Perth, WA'},
+  {url:'https://www.linkedin.com/jobs/search/?currentJobId=56789&trk=private',label:'Rural Generalist — Geelong'},
+ ];
+ const message={...digest(links,'Australia GP careers.'),from:'LinkedIn <jobs@linkedin.com>'};
+ const candidates=await extractMailOpportunityCandidates(message);
+ assert.deepEqual(candidates.map(item=>item.sourceUrl),['https://www.linkedin.com/jobs/view/12345/','https://www.linkedin.com/jobs/view/56789/']);
+ assert.deepEqual(candidates[0].publicJobLead.localities,['Perth']);
+ for(const item of candidates)assert.equal(item.publicJobLead.sourceURL,item.sourceUrl);
+ for(const path of ['/jobs/search/','/jobs/search/?currentJobId=12345&currentJobId=54321','/jobs/view/54321/?currentJobId=12345','/alerts/jobs/view/12345','/feed/?currentJobId=12345','/jobs/search/?currentJobId=abc','/jobs/view/12345/unsubscribe']){
+  const invalid={...message,links:[{url:'https://www.linkedin.com'+path,label:title}]};
+  assert.equal(isMailOpportunityMessage(invalid),false,path);
+  assert.deepEqual(await extractMailOpportunityCandidates(invalid),[]);
+ }
+});
+test('a LinkedIn GP opening cannot borrow a nearby nurse role’s supervision, clinic name or visa evidence',async()=>{
+ const links=[{url:'https://www.linkedin.com/jobs/view/12345/',label:'General Practitioner — Perth'},{url:'https://www.linkedin.com/jobs/view/67890/',label:'Registered Nurse'}];
+ const body='General Practitioner — Perth\nRegistered Nurse\nHarbour Medical Centre offers Level 1 supervision. Visa sponsorship is available.';
+ const [candidate]=await extractMailOpportunityCandidates({...digest(links,body),from:'LinkedIn <jobs@linkedin.com>'});
+ assert.equal(candidate.clinicName,'');assert.equal(candidate.fit.level1,'unknown');assert.equal(candidate.fit.sponsorship,'unknown');
+ assert(!candidate.sourceText.includes('Harbour Medical Centre'));
+});
+test('plain LinkedIn digests isolate repeated titles and retain only separately identified local GP roles',async()=>{
+ const body=[
+  'General Practitioner','Harbour Medical Centre','Dubbo, NSW, Australia','Level 1 supervision is available.','View job: https://www.linkedin.com/comm/jobs/view/12345/?trackingId=private',
+  'Registered Nurse','Elsewhere Medical Centre','Canberra, ACT','https://www.linkedin.com/jobs/view/23456/',
+  'General Practitioner','Coast Medical Centre','Perth, Western Australia, Australia','Visa sponsorship is not available.','https://www.linkedin.com/jobs/search/?currentJobId=34567&token=private',
+  'General Practitioner','Newcastle, United Kingdom','https://www.linkedin.com/jobs/view/45678/',
+  '> General Practitioner — Sydney','> https://www.linkedin.com/jobs/view/56789/',
+ ].join('\n');
+ const message={...digest([],body),from:'LinkedIn <jobs@linkedin.com>',subject:'Your recommendations',bodySource:'text_plain'};
+ const [first,second,...rest]=await extractMailOpportunityCandidates(message);
+ assert.deepEqual(rest,[]);assert.equal(first.sourceUrl,'https://www.linkedin.com/jobs/view/12345/');assert.equal(first.clinicName,'Harbour Medical Centre');
+ assert.deepEqual(first.publicJobLead.localities,['Dubbo']);assert.equal(first.publicJobLead.sourceLabelKind,'visible_text');assert.equal(first.fit.level1,'supported');
+ assert.equal(second.clinicName,'Coast Medical Centre');assert.equal(second.fit.level1,'unknown');assert.equal(second.fit.sponsorship,'restricted');assert.equal(second.notificationEligible,false);
+ for(const candidate of [first,second]){assert.equal(candidate.recipient,null);assert(!candidate.sourceText.includes('private'));assert.equal(candidate.provenance.publicationVerified,false);}
+});
+test('explicit IMG, residence, hiring-side and prior PESCI barriers remain research leads without a positive notification',async()=>{
+ for(const [title,detail,code] of [
+  ['GP Supervisor — Perth','', 'supervisor_hire'],
+  ['General Practitioner — Perth','Applicants must have passed the PESCI before applying.', 'pesci_before_application'],
+  ['General Practitioner — Perth','IMGs are not eligible.', 'img_not_accepted'],
+  ['General Practitioner — Perth','Applicants must already reside in Australia.', 'australian_residence_required'],
+  ['General Practitioner — Perth','PESCI is required.', null],
+ ]){
+  const body=title+'\nLevel 1 supervision is available. '+detail;
+  const [candidate]=await extractMailOpportunityCandidates({...digest([{url:'https://www.linkedin.com/jobs/view/12345/',label:title}],body),from:'LinkedIn <jobs@linkedin.com>'});
+  assert.equal(candidate.fit.priority,code?'review':'high',detail);
+  assert.equal(candidate.notificationEligible,!code,detail);
+  if(code)assert(candidate.fit.barriers.includes(code));
+ }
+});

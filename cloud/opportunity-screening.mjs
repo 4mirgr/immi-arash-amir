@@ -14,7 +14,7 @@ const rules={
  },
  supervision:{
   restricted:[/\b(?:no|without)\s+(?:clinical\s+)?supervision\s+(?:is\s+)?(?:available|provided|offered)\b/i,/\b(?:clinical\s+)?supervision\s+(?:is\s+)?(?:not\s+(?:available|provided|offered)|unavailable)\b/i,/\b(?:cannot|do\s+not)\s+(?:offer|provide)\s+(?:clinical\s+)?supervision\b/i],
-  supported:[/\b(?:clinical\s+)?supervision\s+(?:is\s+|will\s+be\s+)?(?:available|provided|offered)\s+(?:to|for)\s+(?:you|the\s+(?:successful\s+)?(?:applicant|candidate)|IMGs?|international\s+medical\s+graduates?)\b/i,/\byou\s+will\s+(?:be\s+supervised\s+by|work\s+under\s+(?:clinical\s+)?supervision)\b/i,/\bwe\s+(?:offer|provide)\s+(?:clinical\s+)?supervision\s+(?:to|for)\s+(?:you|IMGs?|international\s+medical\s+graduates?|the\s+(?:successful\s+)?(?:applicant|candidate))\b/i]
+  supported:[/\bsupervision for (?:non[- ]VR and )?overseas[- ]trained (?:doctors|GPs)\b/i,/\b(?:clinical\s+)?supervision\s+(?:is\s+|will\s+be\s+)?(?:available|provided|offered)\s+(?:to|for)\s+(?:you|the\s+(?:successful\s+)?(?:applicant|candidate)|IMGs?|international\s+medical\s+graduates?)\b/i,/\byou\s+will\s+(?:be\s+supervised\s+by|work\s+under\s+(?:clinical\s+)?supervision)\b/i,/\bwe\s+(?:offer|provide)\s+(?:clinical\s+)?supervision\s+(?:to|for)\s+(?:you|IMGs?|international\s+medical\s+graduates?|the\s+(?:successful\s+)?(?:applicant|candidate))\b/i]
  },
  pesci:{
   restricted:[/\bPESCI\s+(?:is\s+)?(?:required|mandatory)\b/i,/\b(?:must|need\s+to)\s+(?:have\s+)?(?:pass|passed|complete|completed)\s+(?:the\s+)?PESCI\b/i,/\b(?:cannot|do\s+not|does\s+not)\s+(?:offer|provide|support)\s+(?:support\s+for\s+)?PESCI\b/i],

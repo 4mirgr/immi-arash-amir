@@ -261,7 +261,7 @@ test('existing reviewed Gmail messages keep their original fingerprint when job 
  await ingestMailOpportunities(f.env,f.primary,[normalized],f.identity,{writingContext:writing});
  const {id}=f.db.prepare('SELECT id FROM private_mail_opportunities WHERE source_url=?').get('https://www.linkedin.com/jobs/view/56789/');
  const {data}=await seedVerifiedMailOpportunity(f.db,id,writing,{now,recipients:['careers@harbour.example.org']});
- assert.equal(data.messageFingerprintVersion,2);
+ assert.equal(data.messageFingerprintVersion,3);
  const originalLinks=[{url:'https://www.linkedin.com/jobs/view/12345/',label:'View job'},{url:'https://www.linkedin.com/jobs/view/56789/',label:'General Practitioner — Coast Medical Centre'}];
  const input=JSON.stringify([normalized.from,normalized.replyTo,normalized.subject,normalized.plainBody,originalLinks]);
  const originalFingerprint=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input))).toString('hex');
@@ -270,6 +270,13 @@ test('existing reviewed Gmail messages keep their original fingerprint when job 
  const access=async()=>({subject:'sub1',email:'applicant@example.invalid',accessToken:'synthetic',scopes:['https://www.googleapis.com/auth/gmail.readonly']});
  const result=await getOwnedMailOpportunityContext(f.env,owner,{id},async()=>Response.json(raw),access);
  assert.equal(result.sourceFingerprint,originalFingerprint);
+ // Version 2 used descriptive labels but had not yet canonicalized selected-job URLs.
+ const v2Links=[{...originalLinks[0],label:'General Practitioner — Harbour Medical Centre'},originalLinks[1]];
+ const v2Input=JSON.stringify([normalized.from,normalized.replyTo,normalized.subject,normalized.plainBody,v2Links]);
+ const v2Fingerprint=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v2Input))).toString('hex');
+ f.db.prepare("UPDATE private_mail_opportunities SET data_json=json_set(data_json,'$.messageFingerprint',?,'$.messageFingerprintVersion',2) WHERE id=?").run(v2Fingerprint,id);
+ const v2=await getOwnedMailOpportunityContext(f.env,owner,{id},async()=>Response.json(raw),access);
+ assert.equal(v2.sourceFingerprint,v2Fingerprint);
 });
 test('source 401 refreshes once for the same identity, while redirects and changed identities fail closed',async()=>{
  const f=fixture(),raw=rawMessage('refresh');await ingestMailOpportunities(f.env,f.primary,[normalizeMessage(raw)],f.identity,{writingContext:writing});const id=f.db.prepare('SELECT id FROM private_mail_opportunities').get().id;let refreshes=0,reads=0;
